@@ -29,6 +29,7 @@ module.exports = {
     '!**/index.ts',
     '!src/generated/**',
     '!src/main.ts', // bootstrap: exercised by the boot smoke test in CI
+    '!src/serve.ts', // the setup main.ts runs on the application: exercised by the boot smoke test and the resilience suites
     '!src/database/repositories/**', // plain Prisma queries: covered by tests/integration against Postgres
     '!src/database/database.module.ts', // wiring only: loaded by the same integration suites
     '!src/whatsapp/wwebjs-adapter.ts' // its wiring is tested by wwebjs-adapter.spec.ts; the calls into WhatsApp Web need a real account (opt-in E2E_REAL suite)

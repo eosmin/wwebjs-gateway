@@ -199,6 +199,9 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
     for (const abort of [...this.probeAborters]) abort()
     clearTimeout(this.restoreTimer)
     this.wakeRestore?.()
+    // The messages an order buffer holds go out now, sorted, while the clients can still answer the
+    // canonical order and the stores are open; what cannot go out in time is replayed at the next boot
+    await this.pipeline.flushAll()
     // Through the queue of each session, behind a start or a drop that is in flight
     await Promise.all(
       [...this.runtimes].map(([id, runtime]) =>

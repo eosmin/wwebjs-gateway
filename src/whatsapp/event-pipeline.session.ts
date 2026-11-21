@@ -148,6 +148,16 @@ export class SessionEventPipeline {
     })
   }
 
+  // Publishes what the order buffer holds, sorted, without waiting for its windows. The graceful
+  // shutdown calls it while the stores are still open; `close` then finds nothing held.
+  async flush(): Promise<void> {
+    if (this.closed) return
+    // What the client already handed over is stored and offered to the buffer first
+    await this.intake
+    await this.buffer?.drain()
+    await Promise.allSettled([...this.publishing])
+  }
+
   // Stops listening and drops what the buffer holds (it stays stored, unpublished, for the next
   // start). Resolves once the work already in flight has finished.
   async close(): Promise<void> {

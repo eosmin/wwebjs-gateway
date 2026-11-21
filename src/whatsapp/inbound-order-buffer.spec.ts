@@ -619,6 +619,49 @@ describe('InboundOrderBuffer', () => {
     })
   })
 
+  describe('drain', () => {
+    it('releases every open buffer now, sorted, without waiting for its window', async () => {
+      const { buffer, released } = build()
+      buffer.offer(incoming('c', 10))
+      buffer.offer(incoming('a', 30))
+      buffer.offer(incoming('b', 20, { chatId: OTHER_CHAT }))
+
+      await buffer.drain()
+
+      expect(released.map(ids).sort()).toEqual([['a', 'c'], ['b']])
+      expect(ids(released.find(batch => batch.chatId === CHAT))).toEqual(['a', 'c'])
+      expect(jest.getTimerCount()).toBe(0)
+    })
+
+    it('resolves only after the release of a buffer that was already flushing', async () => {
+      const built = build()
+      const finish = holdNextRelease(built)
+      built.buffer.offer(incoming('old', 20))
+      await advance(OPTIONS.windowMs)
+      built.buffer.offer(incoming('new', 0))
+
+      let drained = false
+      const draining = built.buffer.drain().then(() => {
+        drained = true
+      })
+      await advance(0)
+      expect(drained).toBe(false)
+
+      finish()
+      await draining
+
+      expect(built.released.map(ids)).toEqual([['old'], ['new']])
+    })
+
+    it('does nothing when nothing is held', async () => {
+      const { buffer, released } = build()
+
+      await buffer.drain()
+
+      expect(released).toHaveLength(0)
+    })
+  })
+
   describe('close', () => {
     it('drops what is held without releasing it', async () => {
       const { buffer, released } = build()

@@ -105,6 +105,7 @@ interface Built {
     open: jest.Mock
     close: jest.Mock
     closeAll: jest.Mock
+    flushAll: jest.Mock
     publish: jest.Mock
     forget: jest.Mock
   }
@@ -135,6 +136,10 @@ function build(
     }),
     closeAll: jest.fn(() => {
       trail.push('closeAll')
+      return Promise.resolve()
+    }),
+    flushAll: jest.fn(() => {
+      trail.push('flushAll')
       return Promise.resolve()
     }),
     forget: jest.fn(),
@@ -1376,6 +1381,19 @@ describe('SessionManager boot and shutdown', () => {
     expect(built.sessions.rows.get('a')?.status).toBe('starting')
   })
 
+  it('publishes what the order buffers hold before it destroys a client, then closes the pipelines', async () => {
+    const built = build()
+    built.sessions.seed({ id: 'a', ...linked })
+    built.manager.onApplicationBootstrap()
+    await flush()
+    built.trail.length = 0
+
+    await built.manager.beforeApplicationShutdown()
+
+    expect(built.trail).toEqual(['flushAll', 'close:a', 'closeAll'])
+    expect(built.factory.clientFor('a')?.callsOf('destroy')).toHaveLength(1)
+  })
+
   it('does not reconnect after shutdown', async () => {
     const built = build()
     built.sessions.seed({ id: ID })
@@ -1629,7 +1647,7 @@ describe('SessionManager races and edge cases', () => {
 
     await built.manager.beforeApplicationShutdown()
 
-    expect(built.trail).toEqual([`close:${ID}`, 'closeAll'])
+    expect(built.trail).toEqual(['flushAll', `close:${ID}`, 'closeAll'])
     expect(built.factory.clientFor(ID)?.callsOf('destroy')).toHaveLength(1)
   })
 

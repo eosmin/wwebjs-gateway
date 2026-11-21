@@ -1198,6 +1198,40 @@ describe('SessionEventPipeline', () => {
     })
   })
 
+  describe('flush', () => {
+    it('publishes what the buffer holds, sorted and marked as emitted, without waiting for its window', async () => {
+      const env = environment()
+      const pipeline = open(env)
+      env.client.emit(message(incoming('c', 10)))
+      env.client.emit(message(incoming('a', 30)))
+      env.client.emit(message(incoming('b', 20)))
+      await advance(0)
+      expect(env.published).toEqual([])
+
+      await pipeline.flush()
+
+      expect(
+        env.published.filter(envelope => envelope.event === 'message').map(e => e.data.id)
+      ).toEqual(['a', 'b', 'c'])
+      expect(env.messages.rows.get('a')?.emittedAt).not.toBeNull()
+      expect(env.messages.rows.get('c')?.emittedAt).not.toBeNull()
+    })
+
+    it('leaves nothing for close to drop, and a closed pipeline flushes nothing', async () => {
+      const env = environment()
+      const pipeline = open(env)
+      env.client.emit(message(incoming('a', 10)))
+      await advance(0)
+      await pipeline.flush()
+      const published = env.published.length
+
+      await pipeline.close()
+      await pipeline.flush()
+
+      expect(env.published).toHaveLength(published)
+    })
+  })
+
   describe('close', () => {
     it('drops what the buffer holds and publishes nothing afterwards', async () => {
       const env = environment()

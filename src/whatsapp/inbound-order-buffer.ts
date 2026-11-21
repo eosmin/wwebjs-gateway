@@ -148,6 +148,17 @@ export class InboundOrderBuffer<F> {
     return true
   }
 
+  // Releases every open buffer now instead of at the end of its window, and resolves once what was
+  // held has been handed to `release`. The graceful shutdown calls it before `close`.
+  async drain(): Promise<void> {
+    const settled: Promise<void>[] = []
+    for (const state of this.chats.values()) {
+      if (state.open) this.startFlush(state, state.open)
+      settled.push(state.tail)
+    }
+    await Promise.all(settled)
+  }
+
   // Drops everything held without publishing. Those messages stay stored with `emittedAt` null,
   // and the pipeline feeds them back on the next `ready`.
   close(): void {
