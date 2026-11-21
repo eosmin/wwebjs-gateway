@@ -385,6 +385,9 @@ export const envSchema = z
       'Milliseconds before the first webhook retry; later retries back off exponentially'
     ),
     WEBHOOK_WORKER_CONCURRENCY: count(10, { min: 1 }).describe('Webhook deliveries in parallel'),
+    WEBHOOK_MAX_CONCURRENT_PER_WEBHOOK: count(4, { min: 1 }).describe(
+      'Deliveries of one webhook in flight at once; the next waits a moment in the queue. Keeps a receiver that never answers from taking every slot of WEBHOOK_WORKER_CONCURRENCY. Set it below that value, or it limits nothing'
+    ),
     WEBHOOK_INLINE_MEDIA_MAX_BYTES: count(5242880).describe(
       'Largest media in bytes a webhook carries inline; larger media goes by URL'
     ),

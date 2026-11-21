@@ -2,7 +2,7 @@ import { createServer, type IncomingHttpHeaders, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 
 import { Logger } from '@nestjs/common'
-import { UnrecoverableError } from 'bullmq'
+import { DelayedError, UnrecoverableError } from 'bullmq'
 
 import { TEST_ENV } from '../../tests/helpers/env.js'
 import { NotFoundError } from '../common/errors.js'
@@ -80,6 +80,10 @@ describe('DeliveryProcessor', () => {
   let answer: (index: number) => { status: number; delay?: number } = () => ({ status: 200 })
   const logged: string[] = []
   const delayed: NodeJS.Timeout[] = []
+  // A request that reached the server is signalled here, and one that waits on `gate` is answered
+  // when the test opens it: no timer decides whether a slot is still taken
+  let arrived: (() => void) | undefined
+  let gate: Promise<void> | undefined
 
   beforeAll(async () => {
     server = createServer((request, response) => {
@@ -87,6 +91,7 @@ describe('DeliveryProcessor', () => {
       request.on('data', (chunk: Buffer) => chunks.push(chunk))
       request.on('end', () => {
         received.push({ headers: request.headers, body: Buffer.concat(chunks).toString('utf8') })
+        arrived?.()
         const { status, delay } = answer(received.length - 1)
         const reply = (): void => {
           response.statusCode = status
@@ -95,7 +100,8 @@ describe('DeliveryProcessor', () => {
           }
           response.end('x'.repeat(10))
         }
-        if (delay === undefined) reply()
+        if (gate !== undefined) void gate.then(reply)
+        else if (delay === undefined) reply()
         else delayed.push(setTimeout(reply, delay))
       })
     })
@@ -111,6 +117,8 @@ describe('DeliveryProcessor', () => {
 
   beforeEach(() => {
     received = []
+    arrived = undefined
+    gate = undefined
     answer = () => ({ status: 200 })
     logged.length = 0
     workers.length = 0
@@ -182,13 +190,109 @@ describe('DeliveryProcessor', () => {
   ): Parameters<DeliveryProcessor['process']>[0] => ({
     data: overrides.data ?? { deliveryId: 'd1', webhookId: 'w1', envelope: envelope() },
     attemptsMade: overrides.attemptsMade ?? 0,
-    opts: { attempts: overrides.attempts ?? 3 }
+    opts: { attempts: overrides.attempts ?? 3 },
+    moveToDelayed: jest.fn(() => Promise.resolve())
   })
 
   const results = async (metrics: MetricsService): Promise<Record<string, number>> => {
     const values = (await metrics.metrics.webhookDeliveries.get()).values
     return Object.fromEntries(values.map(v => [String(v.labels['result']), v.value]))
   }
+
+  describe('the limit per webhook', () => {
+    const limited = { WEBHOOK_MAX_CONCURRENT_PER_WEBHOOK: '1' }
+    // The first request is held at the server until `open()`; resolves once it has arrived
+    const hold = (): { open: () => void; arrival: Promise<void> } => {
+      let open: () => void = () => undefined
+      gate = new Promise<void>(resolve => {
+        open = resolve
+      })
+      const arrival = new Promise<void>(resolve => {
+        arrived = resolve
+      })
+      return { open, arrival }
+    }
+
+    it('sends a delivery of a webhook at its limit back to the queue, without an attempt and without a request', async () => {
+      const { open, arrival } = hold()
+      const { processor, attempts, require, findById } = setup({ env: limited })
+      const first = processor.process(job())
+      await arrival
+      const second = job({ data: { deliveryId: 'd2', webhookId: 'w1', envelope: envelope() } })
+      const random = jest.spyOn(Math, 'random').mockReturnValue(0.5)
+
+      await expect(processor.process(second, 'token-2')).rejects.toBeInstanceOf(DelayedError)
+
+      random.mockRestore()
+      const [until, token] = (second.moveToDelayed as jest.Mock).mock.calls[0] as [number, string]
+      // Between 500 ms and 1000 ms from now (0.5 of the jitter is 250 ms on top of 500 ms)
+      expect(until - Date.now()).toBeGreaterThan(500)
+      expect(until - Date.now()).toBeLessThanOrEqual(750)
+      expect(token).toBe('token-2')
+      expect(received).toHaveLength(1)
+      // The deferred job read nothing: a stuck webhook with a backlog must not cost a read per pass
+      expect(require).toHaveBeenCalledTimes(1)
+      expect(findById).toHaveBeenCalledTimes(1)
+      open()
+      await first
+      expect(attempts).toHaveLength(1)
+    })
+
+    it('lets as many deliveries through as the limit says, and defers the next', async () => {
+      const { open, arrival } = hold()
+      const { processor } = setup({ env: { WEBHOOK_MAX_CONCURRENT_PER_WEBHOOK: '2' } })
+      const first = processor.process(job())
+      await arrival
+      // A slot is taken as the call starts, before anything is read
+      const second = processor.process(job())
+
+      await expect(processor.process(job())).rejects.toBeInstanceOf(DelayedError)
+
+      open()
+      await Promise.all([first, second])
+      expect(received).toHaveLength(2)
+    })
+
+    it('does not hold the deliveries of another webhook', async () => {
+      const { open, arrival } = hold()
+      const { processor, row } = setup({
+        env: limited,
+        webhooks: [webhook(), webhook({ id: 'w2' })]
+      })
+      const first = processor.process(job())
+      await arrival
+      row.current = { id: 'd2', webhookId: 'w2', status: 'pending' }
+      const other = job({ data: { deliveryId: 'd2', webhookId: 'w2', envelope: envelope() } })
+      gate = undefined
+
+      await expect(processor.process(other)).resolves.toBe('delivered')
+
+      expect(other.moveToDelayed).not.toHaveBeenCalled()
+      open()
+      await first
+    })
+
+    it('gives the slot back when the delivery ends without a request', async () => {
+      const { processor } = setup({ env: limited, webhooks: [undefined, webhook()] })
+      await expect(processor.process(job())).resolves.toBe('dropped')
+
+      await expect(processor.process(job())).resolves.toBe('delivered')
+    })
+
+    it('gives the slot back when the address is refused, and when the request fails or succeeds', async () => {
+      const { processor } = setup({
+        env: limited,
+        webhooks: [webhook({ url: 'http://169.254.169.254/in' }), webhook(), webhook()]
+      })
+      await expect(processor.process(job())).rejects.toBeInstanceOf(DeliveryAttemptFailed)
+      answer = () => ({ status: 500 })
+      await expect(processor.process(job())).rejects.toBeInstanceOf(DeliveryAttemptFailed)
+      answer = () => ({ status: 200 })
+
+      await expect(processor.process(job())).resolves.toBe('delivered')
+      expect(received).toHaveLength(2)
+    })
+  })
 
   describe('the request', () => {
     it('posts the event with the headers and the signature of the TDD', async () => {
