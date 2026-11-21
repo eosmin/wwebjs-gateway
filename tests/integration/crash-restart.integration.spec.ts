@@ -1,0 +1,115 @@
+import { GatewayProcess } from '../helpers/chaos-process.js'
+import {
+  type ChaosContainer,
+  removeChaosContainers,
+  startPostgres,
+  startRedis
+} from '../helpers/chaos.js'
+import { buildMessageDto } from '../helpers/fake-whatsapp-client.js'
+
+const CHAT = '5215500000001@c.us'
+
+// A message the sender wrote `writtenAgoS` seconds before it reached the gateway: late, so the order
+// buffer holds it
+function late(id: string, writtenAgoS: number): { event: 'message'; data: unknown } {
+  return {
+    event: 'message',
+    data: buildMessageDto({
+      id,
+      chatId: CHAT,
+      from: CHAT,
+      fromMe: false,
+      body: `text of ${id}`,
+      sentAt: new Date(Date.now() - writtenAgoS * 1000).toISOString(),
+      receivedAt: new Date().toISOString()
+    })
+  }
+}
+
+// Step 10.8 (TDD §6.4, §6.14): a gateway killed while its order buffer holds messages (SIGKILL: no
+// hook runs, nothing flushes) loses none of them. They were stored with `emittedAt` null before they
+// were held, so the next process feeds them back on the session's `ready` and publishes each once,
+// sorted by `sentAt`. The gateway is a real process on the fake client, against real Postgres and Redis.
+describe('crash while an order buffer holds messages (chaos)', () => {
+  let postgres: ChaosContainer
+  let redis: ChaosContainer
+  const processes: GatewayProcess[] = []
+
+  const urls = (): { DATABASE_URL: string; REDIS_URL: string } => ({
+    DATABASE_URL: postgres.url,
+    REDIS_URL: redis.url
+  })
+  const boot = async (extraEnv: Record<string, string>): Promise<GatewayProcess> => {
+    const gateway = await GatewayProcess.start(urls(), extraEnv)
+    processes.push(gateway)
+    return gateway
+  }
+
+  beforeAll(async () => {
+    postgres = await startPostgres()
+    redis = await startRedis()
+  }, 180_000)
+
+  afterAll(async () => {
+    await Promise.all(processes.map(gateway => gateway.dispose()))
+    await removeChaosContainers()
+  }, 60_000)
+
+  it('publishes in sentAt order, once, what a killed process held', async () => {
+    // A window so wide that the buffer is still holding when the process is killed
+    const crashed = await boot({
+      INBOUND_ORDER_WINDOW_MS: '600000',
+      INBOUND_ORDER_MAX_HOLD_MS: '600000'
+    })
+    const sessionId = await crashed.openSession()
+    await crashed.emitWhenPresent(sessionId, { event: 'ready', data: {} })
+    await crashed.emitWhenPresent(sessionId, late('third', 10))
+    await crashed.emitWhenPresent(sessionId, late('first', 30))
+    await crashed.emitWhenPresent(sessionId, late('second', 20))
+    // Stored, and held: not published
+    await crashed.untilUnemitted(sessionId, 3)
+    expect(crashed.messageIds(sessionId)).toEqual([])
+
+    const exit = await crashed.kill()
+    expect(exit.signal).toBe('SIGKILL')
+    expect(crashed.messageIds(sessionId)).toEqual([])
+
+    // The same databases, a new process: the restore starts the session again
+    const restarted = await boot({
+      INBOUND_ORDER_WINDOW_MS: '200',
+      INBOUND_ORDER_MAX_HOLD_MS: '1000'
+    })
+    await restarted.emitWhenPresent(sessionId, { event: 'ready', data: {} })
+    await restarted.untilPublished(3, sessionId)
+
+    expect(restarted.messageIds(sessionId)).toEqual(['first', 'second', 'third'])
+    const seqs = restarted.events.filter(event => event.sessionId === sessionId).map(e => e.seq)
+    expect(seqs).toEqual([...seqs].sort((a, b) => a - b))
+    expect(new Set(seqs).size).toBe(seqs.length)
+    await restarted.untilUnemitted(sessionId, 0)
+  }, 240_000)
+
+  it('does not publish them a second time at the next start', async () => {
+    const first = await boot({
+      INBOUND_ORDER_WINDOW_MS: '600000',
+      INBOUND_ORDER_MAX_HOLD_MS: '600000'
+    })
+    const sessionId = await first.openSession()
+    await first.emitWhenPresent(sessionId, { event: 'ready', data: {} })
+    await first.emitWhenPresent(sessionId, late('only', 10))
+    await first.untilUnemitted(sessionId, 1)
+    await first.kill()
+
+    const second = await boot({ INBOUND_ORDER_WINDOW_MS: '200', INBOUND_ORDER_MAX_HOLD_MS: '1000' })
+    await second.emitWhenPresent(sessionId, { event: 'ready', data: {} })
+    await second.untilPublished(1, sessionId)
+    await second.untilUnemitted(sessionId, 0)
+    await second.terminate()
+
+    // A third process finds nothing to feed back: the row is marked as emitted
+    const third = await boot({ INBOUND_ORDER_WINDOW_MS: '200', INBOUND_ORDER_MAX_HOLD_MS: '1000' })
+    await third.emitWhenPresent(sessionId, { event: 'ready', data: {} })
+    expect(await third.unemitted(sessionId)).toEqual([])
+    expect(third.messageIds(sessionId)).toEqual([])
+  }, 240_000)
+})

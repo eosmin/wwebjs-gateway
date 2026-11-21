@@ -1,0 +1,282 @@
+import { type ChildProcess, fork } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { createServer } from 'node:net'
+import { env as shellEnv } from 'node:process'
+
+import { ADMIN, PEER, gatewayEnv, type ChaosEnv } from './chaos-app.js'
+import { eventually } from './chaos.js'
+
+// What the parent asks of the gateway process, and what it hears back
+interface EmitCommand {
+  cmd: 'emit'
+  sessionId: string
+  event: unknown
+}
+interface UnemittedCommand {
+  cmd: 'unemitted'
+  sessionId: string
+}
+interface HoldSendsCommand {
+  cmd: 'hold-sends'
+  sessionId: string
+}
+interface ReleaseSendsCommand {
+  cmd: 'release-sends'
+}
+export type CommandBody = EmitCommand | UnemittedCommand | HoldSendsCommand | ReleaseSendsCommand
+export type ChildCommand = CommandBody & { id: number }
+
+export type ChildMessage =
+  | { type: 'listening' }
+  | { type: 'send-started' }
+  | { type: 'event'; envelope: unknown }
+  | { type: 'reply'; id: number; value: unknown }
+
+export interface PublishedEvent {
+  event: string
+  seq: number
+  sessionId: string
+  data: { id?: string; [key: string]: unknown }
+}
+
+export interface Exit {
+  code: number | null
+  signal: NodeJS.Signals | null
+  // How long the process took from the signal to its exit, when a signal was sent
+  tookMs: number | undefined
+}
+
+const ENTRY = 'tests/helpers/chaos-gateway-process.ts'
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer()
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      server.close(() => {
+        if (address === null || typeof address === 'string') reject(new Error('no port'))
+        else resolve(address.port)
+      })
+    })
+  })
+}
+
+// The gateway in a process of its own, on the fake client, against the given Postgres and Redis. A
+// spec can SIGKILL it (a crash: nothing flushes) or send it SIGTERM (the graceful shutdown of the
+// supervisor) and read what it did: the events it published, its exit code and what it logged.
+export class GatewayProcess {
+  readonly events: PublishedEvent[] = []
+  readonly exited: Promise<Exit>
+  private output = ''
+  private nextId = 1
+  private signalledAt: number | undefined
+  private readonly replies = new Map<number, (value: unknown) => void>()
+  private readonly waiting = new Map<string, () => void>()
+  private readonly seen = new Set<string>()
+
+  private constructor(
+    private readonly child: ChildProcess,
+    readonly port: number
+  ) {
+    child.stdout?.on('data', (chunk: Buffer) => (this.output += chunk.toString()))
+    child.stderr?.on('data', (chunk: Buffer) => (this.output += chunk.toString()))
+    child.on('message', (message: ChildMessage) => this.onMessage(message))
+    this.exited = new Promise(resolve => {
+      child.once('exit', (code, signal) =>
+        resolve({
+          code,
+          signal,
+          tookMs: this.signalledAt === undefined ? undefined : Date.now() - this.signalledAt
+        })
+      )
+    })
+  }
+
+  // Resolves once the process listens; rejects with what it wrote when it exits first
+  static async start(
+    urls: ChaosEnv,
+    extraEnv: Record<string, string> = {}
+  ): Promise<GatewayProcess> {
+    const port = await freePort()
+    const child = fork(ENTRY, [], {
+      execArgv: ['--import', 'tsx'],
+      silent: true,
+      env: {
+        ...shellEnv,
+        ...gatewayEnv(urls, extraEnv),
+        HOST: '127.0.0.1',
+        PORT: String(port),
+        LOG_LEVEL: 'info'
+      }
+    })
+    const gateway = new GatewayProcess(child, port)
+    await gateway.untilListening()
+    return gateway
+  }
+
+  // The process exits without ever listening: for the suites that start it against a dead dependency
+  static async startExpectingExit(
+    urls: ChaosEnv,
+    extraEnv: Record<string, string> = {}
+  ): Promise<{ exit: Exit; output: string }> {
+    const port = await freePort()
+    const child = fork(ENTRY, [], {
+      execArgv: ['--import', 'tsx'],
+      silent: true,
+      env: {
+        ...shellEnv,
+        ...gatewayEnv(urls, extraEnv),
+        HOST: '127.0.0.1',
+        PORT: String(port),
+        LOG_LEVEL: 'info'
+      }
+    })
+    const gateway = new GatewayProcess(child, port)
+    const exit = await gateway.exited
+    return { exit, output: gateway.logs() }
+  }
+
+  logs(): string {
+    return this.output
+  }
+
+  private onMessage(message: ChildMessage): void {
+    if (message.type === 'event') {
+      this.events.push(message.envelope as PublishedEvent)
+    } else if (message.type === 'reply') {
+      this.replies.get(message.id)?.(message.value)
+      this.replies.delete(message.id)
+    } else {
+      this.seen.add(message.type)
+      this.waiting.get(message.type)?.()
+    }
+  }
+
+  private untilListening(): Promise<void> {
+    return Promise.race([
+      this.untilSeen('listening'),
+      this.exited.then(exit => {
+        throw new Error(
+          `the gateway process exited (${String(exit.code ?? exit.signal)}) before it listened:\n${this.output}`
+        )
+      })
+    ])
+  }
+
+  untilSeen(type: 'listening' | 'send-started'): Promise<void> {
+    if (this.seen.has(type)) return Promise.resolve()
+    return new Promise(resolve => this.waiting.set(type, resolve))
+  }
+
+  command(body: CommandBody): Promise<unknown> {
+    const id = this.nextId++
+    return new Promise(resolve => {
+      this.replies.set(id, resolve)
+      this.child.send({ ...body, id })
+    })
+  }
+
+  async request(
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+    path: string,
+    payload?: object,
+    headers: Record<string, string> = ADMIN
+  ): Promise<{ status: number; body: unknown }> {
+    const response = await fetch(`http://127.0.0.1:${this.port}${path}`, {
+      method,
+      headers: {
+        ...headers,
+        ...(payload === undefined ? {} : { 'content-type': 'application/json' })
+      },
+      ...(payload === undefined ? {} : { body: JSON.stringify(payload) })
+    })
+    const text = await response.text()
+    return {
+      status: response.status,
+      body: text === '' ? undefined : (JSON.parse(text) as unknown)
+    }
+  }
+
+  // A session that is `ready`, with the humanizing off so a reply is not delayed
+  async openSession(): Promise<string> {
+    const sessionId = `chaos-${randomUUID().slice(0, 8)}`
+    const created = await this.request('POST', '/v1/sessions', { id: sessionId })
+    if (created.status !== 201) throw new Error(`create session answered ${created.status}`)
+    const started = await this.request('POST', `/v1/sessions/${sessionId}/start`)
+    if (started.status !== 200) throw new Error(`start session answered ${started.status}`)
+    await this.command({ cmd: 'emit', sessionId, event: { event: 'ready', data: {} } })
+    await this.request('PATCH', `/v1/sessions/${sessionId}`, {
+      settings: { humanize: { enabled: false } }
+    })
+    return sessionId
+  }
+
+  send(
+    sessionId: string,
+    body: string,
+    idempotencyKey?: string
+  ): Promise<{ status: number; body: unknown }> {
+    return this.request(
+      'POST',
+      `/v1/sessions/${sessionId}/messages`,
+      { to: PEER, type: 'text', body },
+      idempotencyKey === undefined ? ADMIN : { ...ADMIN, 'idempotency-key': idempotencyKey }
+    )
+  }
+
+  // The restore of the sessions after a boot builds the client some time after the process listens
+  async emitWhenPresent(sessionId: string, event: unknown): Promise<void> {
+    await eventually(async () => (await this.command({ cmd: 'emit', sessionId, event })) === true, {
+      what: `the client of ${sessionId} to exist`,
+      timeoutMs: 60_000
+    })
+  }
+
+  // The ids of the messages of the session stored and not yet published
+  async unemitted(sessionId: string): Promise<string[]> {
+    return (await this.command({ cmd: 'unemitted', sessionId })) as string[]
+  }
+
+  async untilUnemitted(sessionId: string, count: number): Promise<void> {
+    await eventually(async () => (await this.unemitted(sessionId)).length === count, {
+      what: `${count} stored messages waiting to be published`
+    })
+  }
+
+  messageIds(sessionId: string): string[] {
+    return this.events
+      .filter(event => event.sessionId === sessionId && event.event === 'message')
+      .map(event => String(event.data.id))
+  }
+
+  async untilPublished(count: number, sessionId: string): Promise<void> {
+    await eventually(() => this.messageIds(sessionId).length >= count, {
+      what: `${count} messages to be published`
+    })
+  }
+
+  hasExited(): boolean {
+    return this.child.exitCode !== null || this.child.signalCode !== null
+  }
+
+  // A crash: the process gets no chance to flush anything
+  async kill(): Promise<Exit> {
+    this.signalledAt = Date.now()
+    this.child.kill('SIGKILL')
+    return this.exited
+  }
+
+  // What a supervisor does to stop a container
+  async terminate(): Promise<Exit> {
+    this.signalledAt = Date.now()
+    this.child.kill('SIGTERM')
+    return this.exited
+  }
+
+  // For a teardown: gone, whatever it was doing
+  async dispose(): Promise<void> {
+    if (this.child.exitCode === null && this.child.signalCode === null) this.child.kill('SIGKILL')
+    await this.exited
+  }
+}
