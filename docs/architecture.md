@@ -130,8 +130,9 @@ go away later, `/ready` answers `503` while `/health` stays `200`, and the worke
 themselves when they return ([system](system.md)).
 
 On `SIGTERM` or `SIGINT` the gateway closes the send queue first (a call in flight finishes within a
-bounded time, a send that only waits goes back to the queue), then destroys the clients **without
-logging out** and closes Postgres and Redis; a hard exit timer ends a shutdown that hangs
+bounded time, a send that only waits goes back to the queue), then publishes, sorted, the messages
+the order buffers hold (up to 8 s; what does not go out in time stays stored and the next `ready`
+publishes it), then destroys the clients **without logging out** and closes Postgres and Redis; a hard exit timer ends a shutdown that hangs
 ([send-queue](send-queue.md), [sessions](sessions.md)).
 
 ## Single instance, on purpose
