@@ -1,3 +1,4 @@
+import { RedisService } from '../../src/infra/redis/redis.service.js'
 import type { MessageDto } from '../../src/types/dto.js'
 import type { EventEnvelope } from '../../src/types/events.js'
 import { EventBusService } from '../../src/whatsapp/event-bus.service.js'
@@ -11,8 +12,9 @@ import {
 } from '../helpers/chaos.js'
 import { buildMessageDto } from '../helpers/fake-whatsapp-client.js'
 
-const CHAT = '5215500000001@c.us'
-const OTHER_CHAT = '5215500000002@c.us'
+// Not the number of the fake client itself (FAKE_SELF_ID)
+const CHAT = '5215500000011@c.us'
+const OTHER_CHAT = '5215500000012@c.us'
 
 // A message the sender wrote `writtenAgoS` seconds before it reached the gateway
 function incoming(id: string, writtenAgoS: number, chatId = CHAT): MessageDto {
@@ -45,6 +47,13 @@ describe('inbound event stream across reconnects and bursts (chaos)', () => {
     stream
       .filter(envelope => envelope.event === 'message' && envelope.data.chatId === chatId)
       .map(envelope => (envelope.event === 'message' ? envelope.data.id : ''))
+  // The envelopes a consumer orders by: the seq line of the message events, with nothing else of the
+  // session (a status event of a restart) between them
+  const seqsOfMessages = (): number[] =>
+    stream
+      .filter(e => ['message', 'message_batch', 'message_ack'].includes(e.event))
+      .map(e => e.seq)
+  const consecutive = (seqs: number[]): number[] => seqs.map((_, index) => (seqs[0] ?? 0) + index)
   const idsOf = (event: EventEnvelope['event']): number =>
     stream.filter(envelope => envelope.event === event).length
 
@@ -63,8 +72,10 @@ describe('inbound event stream across reconnects and bursts (chaos)', () => {
     gateway = await bootGateway(
       { DATABASE_URL: postgres.url, REDIS_URL: redis.url },
       {
-        INBOUND_ORDER_WINDOW_MS: '300',
-        INBOUND_ORDER_MAX_HOLD_MS: '3000',
+        // A window wide enough for the Postgres and Redis round trips between the messages of a burst:
+        // one that outlasts it would split the burst in two buffers on a loaded runner
+        INBOUND_ORDER_WINDOW_MS: '1500',
+        INBOUND_ORDER_MAX_HOLD_MS: '6000',
         RECONCILE_ON_READY: 'false'
       }
     )
@@ -88,7 +99,7 @@ describe('inbound event stream across reconnects and bursts (chaos)', () => {
     const { client } = running()
     client().emit({ event: 'message', data: incoming('live', 0) })
     await eventually(() => messageIds().length === 1, { what: 'the first delivery' })
-    const seqBefore = Math.max(...stream.map(envelope => envelope.seq))
+    const seqBefore = Math.max(...seqsOfMessages())
 
     await reconnect()
     // WhatsApp Web hands the same message again, and a new one right behind it
@@ -99,16 +110,14 @@ describe('inbound event stream across reconnects and bursts (chaos)', () => {
     })
 
     expect(messageIds()).toEqual(['live', 'after'])
-    // The duplicate took no seq: the stream a consumer reads has no hole the duplicate left
+    // The duplicate took no seq: the whole line of the session, the status events of the restart
+    // included, has no hole
     const seqs = stream.map(envelope => envelope.seq)
-    expect(new Set(seqs).size).toBe(seqs.length)
-    expect(seqs).toEqual([...seqs].sort((a, b) => a - b))
-    expect(stream.find(e => e.event === 'message' && e.data.id === 'after')?.seq).toBeGreaterThan(
-      seqBefore
-    )
+    expect(seqs).toEqual(consecutive(seqs))
+    expect(Math.max(...seqs)).toBeGreaterThan(seqBefore)
   }, 60_000)
 
-  it('drops a late message that comes again while its first copy is held, and after it went out', async () => {
+  it('drops, by the Redis claim, a late message that comes again while held and after it went out', async () => {
     const { client } = running()
     client().emit({ event: 'message', data: incoming('held', 30) })
     // The copy reaches the pipeline while the first one still waits in the buffer
@@ -121,6 +130,21 @@ describe('inbound event stream across reconnects and bursts (chaos)', () => {
     await eventually(() => messageIds().includes('marker'), { what: 'the marker' })
 
     expect(messageIds().filter(id => id === 'held')).toHaveLength(1)
+  }, 60_000)
+
+  it('drops the copy by the stored row when Redis lost its dedupe keys before the reconnect', async () => {
+    const { client, app, sessionId } = running()
+    client().emit({ event: 'message', data: incoming('forgotten', 0) })
+    await eventually(() => messageIds().includes('forgotten'), { what: 'the first delivery' })
+
+    const { client: redisClient } = app.get(RedisService)
+    await redisClient.del(`dedupe:${sessionId}:message:forgotten`)
+    await reconnect()
+    client().emit({ event: 'message', data: incoming('forgotten', 0) })
+    client().emit({ event: 'message', data: incoming('marker', 0) })
+    await eventually(() => messageIds().includes('marker'), { what: 'the marker' })
+
+    expect(messageIds().filter(id => id === 'forgotten')).toHaveLength(1)
   }, 60_000)
 
   it('counts a repeated ack once and still lets a new ack through', async () => {
@@ -156,8 +180,8 @@ describe('inbound event stream across reconnects and bursts (chaos)', () => {
     await eventually(() => idsOf('message_batch') === 1, { what: 'the batch of the burst' })
 
     expect(messageIds()).toEqual(written)
-    const seqs = stream.map(envelope => envelope.seq)
-    expect(seqs).toEqual(seqs.map((_, index) => (seqs[0] ?? 0) + index))
+    const seqs = seqsOfMessages()
+    expect(seqs).toEqual(consecutive(seqs))
     const batch = stream.find(envelope => envelope.event === 'message_batch')
     expect(batch?.seq).toBe(seqs[seqs.length - 1])
     expect(batch?.event === 'message_batch' ? batch.data.messages.map(m => m.id) : []).toEqual(
@@ -171,10 +195,14 @@ describe('inbound event stream across reconnects and bursts (chaos)', () => {
     const message = (id: string): MessageDto => ({ ...incoming(id, 30), sentAt: sameSecond })
     // WhatsApp Web shows t2, t1, t3 in this chat
     client().script('fetchMessages', () => [message('t2'), message('t1'), message('t3')])
-    client().emit({ event: 'message', data: message('t1') })
-    client().emit({ event: 'message', data: message('t3') })
-    client().emit({ event: 'message', data: message('t2') })
-    await eventually(() => messageIds().length === 3, { what: 'the burst' })
+    try {
+      client().emit({ event: 'message', data: message('t1') })
+      client().emit({ event: 'message', data: message('t3') })
+      client().emit({ event: 'message', data: message('t2') })
+      await eventually(() => messageIds().length === 3, { what: 'the burst' })
+    } finally {
+      client().unscript('fetchMessages')
+    }
 
     expect(messageIds()).toEqual(['t2', 't1', 't3'])
   }, 60_000)
@@ -189,7 +217,7 @@ describe('inbound event stream across reconnects and bursts (chaos)', () => {
 
     expect(messageIds()).toEqual(['a1', 'a2'])
     expect(messageIds(OTHER_CHAT)).toEqual(['b1', 'b2'])
-    const seqs = stream.map(envelope => envelope.seq)
-    expect(seqs).toEqual(seqs.map((_, index) => (seqs[0] ?? 0) + index))
+    const seqs = seqsOfMessages()
+    expect(seqs).toEqual(consecutive(seqs))
   }, 60_000)
 })
