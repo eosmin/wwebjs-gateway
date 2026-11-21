@@ -356,9 +356,17 @@ describe('DeliveryProcessor', () => {
     })
 
     it('applies a URL that changed since the last attempt', async () => {
+      // A port nothing listens on: the second attempt must fail on the connection, never reach the
+      // network (a real address here would leave a connect pending when the spec ends)
+      const closed = createServer()
+      await new Promise<void>(resolve => closed.listen(0, LOOPBACK, resolve))
+      const closedPort = (closed.address() as AddressInfo).port
+      await new Promise<void>(resolve => closed.close(() => resolve()))
       const { processor, attempts } = setup({
-        env: { WEBHOOK_PRIVATE_HOST_ALLOWLIST: '' },
-        webhooks: [webhook({ url: 'http://10.0.0.5/in' }), webhook({ url: 'http://8.8.8.8:1/in' })]
+        webhooks: [
+          webhook({ url: 'http://10.0.0.5/in' }),
+          webhook({ url: `http://${LOOPBACK}:${closedPort}/in` })
+        ]
       })
 
       await expect(processor.process(job())).rejects.toBeInstanceOf(DeliveryAttemptFailed)
@@ -367,8 +375,8 @@ describe('DeliveryProcessor', () => {
         DeliveryAttemptFailed
       )
 
-      // The second attempt went to the new URL (nothing listens there) and not to the old one
-      expect(attempts[1]?.error).not.toContain('not allowed')
+      // The second attempt went to the new URL and not to the old one
+      expect(attempts[1]?.error).toBe('The connection failed (ECONNREFUSED)')
     })
   })
 
