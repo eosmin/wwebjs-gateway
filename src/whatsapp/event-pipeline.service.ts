@@ -30,7 +30,7 @@ const POLICY_TIMEOUT_MS = 5000
 const REPLAY_DELAY_MS = 5000
 const MAX_REPLAY_DELAY_MS = 60_000
 // The shutdown has 30 s in all (HARD_EXIT_MS): publishing what the buffers hold gets a part of it
-const SHUTDOWN_FLUSH_TIMEOUT_MS = 8000
+const SHUTDOWN_FLUSH_TIMEOUT_MS = 5000
 
 // What the send policy does with an incoming message: true when it suppressed the chat. The policy
 // lives in the messaging module, which imports this one, so it registers itself here.
@@ -170,8 +170,10 @@ export class EventPipelineService implements OnApplicationShutdown {
     return this.sequencer.publish(sessionId, event, data)
   }
 
-  // Publishes what every order buffer holds, in order, before the sessions go down. A buffer that
-  // cannot be published in time is dropped by `closeAll`: its rows stay unemitted and the next
+  // Publishes what every order buffer holds, in order. The signal handler (`serve.ts`) calls it before
+  // `app.close()`, while the webhook dispatcher and the socket gateway still listen to the bus: Nest
+  // stops them in `onModuleDestroy`, before any `beforeApplicationShutdown`. A buffer that cannot be
+  // published in time is dropped by `closeAll`: its rows stay unemitted and the next
   // `ready` feeds them back.
   async flushAll(): Promise<void> {
     await Promise.all(

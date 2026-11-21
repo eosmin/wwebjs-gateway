@@ -71,8 +71,11 @@ export class GatewayProcess {
   private output = ''
   private nextId = 1
   private signalledAt: number | undefined
-  private readonly replies = new Map<number, (value: unknown) => void>()
-  private readonly waiting = new Map<string, () => void>()
+  private readonly replies = new Map<
+    number,
+    { resolve: (value: unknown) => void; reject: (error: Error) => void }
+  >()
+  private readonly waiting = new Map<string, (() => void)[]>()
   private readonly seen = new Set<string>()
 
   private constructor(
@@ -82,6 +85,13 @@ export class GatewayProcess {
     child.stdout?.on('data', (chunk: Buffer) => (this.output += chunk.toString()))
     child.stderr?.on('data', (chunk: Buffer) => (this.output += chunk.toString()))
     child.on('message', (message: ChildMessage) => this.onMessage(message))
+    // A send on a closed channel emits `error`: with no listener it would be an uncaught exception
+    child.on('error', () => undefined)
+    child.once('exit', () => {
+      for (const { reject } of this.replies.values())
+        reject(new Error('the gateway process exited'))
+      this.replies.clear()
+    })
     this.exited = new Promise(resolve => {
       child.once('exit', (code, signal) =>
         resolve({
@@ -93,8 +103,9 @@ export class GatewayProcess {
     })
   }
 
-  // Resolves once the process listens; rejects with what it wrote when it exits first
-  static async start(
+  // The process is forked and not waited for: a suite that starts it against a dependency that is
+  // down needs it before it listens
+  static async spawn(
     urls: ChaosEnv,
     extraEnv: Record<string, string> = {}
   ): Promise<GatewayProcess> {
@@ -110,50 +121,47 @@ export class GatewayProcess {
         LOG_LEVEL: 'info'
       }
     })
-    const gateway = new GatewayProcess(child, port)
-    await gateway.untilListening()
-    return gateway
+    return new GatewayProcess(child, port)
   }
 
-  // The process exits without ever listening: for the suites that start it against a dead dependency
-  static async startExpectingExit(
+  // Resolves once the process listens; rejects with what it wrote when it exits first
+  static async start(
     urls: ChaosEnv,
     extraEnv: Record<string, string> = {}
-  ): Promise<{ exit: Exit; output: string }> {
-    const port = await freePort()
-    const child = fork(ENTRY, [], {
-      execArgv: ['--import', 'tsx'],
-      silent: true,
-      env: {
-        ...shellEnv,
-        ...gatewayEnv(urls, extraEnv),
-        HOST: '127.0.0.1',
-        PORT: String(port),
-        LOG_LEVEL: 'info'
-      }
-    })
-    const gateway = new GatewayProcess(child, port)
-    const exit = await gateway.exited
-    return { exit, output: gateway.logs() }
+  ): Promise<GatewayProcess> {
+    const gateway = await GatewayProcess.spawn(urls, extraEnv)
+    try {
+      await gateway.untilListening()
+    } catch (error) {
+      await gateway.dispose()
+      throw error
+    }
+    return gateway
   }
 
   logs(): string {
     return this.output
   }
 
+  // For a suite that must act while the process is waiting for a dependency
+  async untilLogged(text: string): Promise<void> {
+    await eventually(() => this.output.includes(text), { what: `the log to say "${text}"` })
+  }
+
   private onMessage(message: ChildMessage): void {
     if (message.type === 'event') {
       this.events.push(message.envelope as PublishedEvent)
     } else if (message.type === 'reply') {
-      this.replies.get(message.id)?.(message.value)
+      this.replies.get(message.id)?.resolve(message.value)
       this.replies.delete(message.id)
     } else {
       this.seen.add(message.type)
-      this.waiting.get(message.type)?.()
+      for (const resolve of this.waiting.get(message.type) ?? []) resolve()
+      this.waiting.delete(message.type)
     }
   }
 
-  private untilListening(): Promise<void> {
+  untilListening(): Promise<void> {
     return Promise.race([
       this.untilSeen('listening'),
       this.exited.then(exit => {
@@ -166,13 +174,15 @@ export class GatewayProcess {
 
   untilSeen(type: 'listening' | 'send-started'): Promise<void> {
     if (this.seen.has(type)) return Promise.resolve()
-    return new Promise(resolve => this.waiting.set(type, resolve))
+    return new Promise(resolve => {
+      this.waiting.set(type, [...(this.waiting.get(type) ?? []), resolve])
+    })
   }
 
   command(body: CommandBody): Promise<unknown> {
     const id = this.nextId++
-    return new Promise(resolve => {
-      this.replies.set(id, resolve)
+    return new Promise((resolve, reject) => {
+      this.replies.set(id, { resolve, reject })
       this.child.send({ ...body, id })
     })
   }

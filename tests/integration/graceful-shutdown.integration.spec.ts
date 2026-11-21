@@ -7,6 +7,7 @@ import {
   startRedis
 } from '../helpers/chaos.js'
 import { buildMessageDto } from '../helpers/fake-whatsapp-client.js'
+import { WebhookReceiver } from '../helpers/webhook-receiver.js'
 
 const CHAT = '5215500000001@c.us'
 // HARD_EXIT_MS: the supervisor's limit for a stop
@@ -34,6 +35,7 @@ describe('graceful shutdown (chaos)', () => {
   let postgres: ChaosContainer
   let redis: ChaosContainer
   const processes: GatewayProcess[] = []
+  const receivers: WebhookReceiver[] = []
 
   const boot = async (extraEnv: Record<string, string> = {}): Promise<GatewayProcess> => {
     const gateway = await GatewayProcess.start(
@@ -44,6 +46,24 @@ describe('graceful shutdown (chaos)', () => {
     return gateway
   }
 
+  // A real consumer of the gateway: the bus is not enough to prove a delivery reaches a webhook
+  const subscribe = async (
+    gateway: GatewayProcess,
+    sessionId: string
+  ): Promise<WebhookReceiver> => {
+    const receiver = new WebhookReceiver({ secret: 'pending', ordered: false })
+    receivers.push(receiver)
+    const address = await receiver.start()
+    const created = await gateway.request('POST', '/v1/webhooks', {
+      url: `${address}/hook`,
+      sessionId,
+      events: ['message']
+    })
+    expect(created.status).toBe(201)
+    receiver.secret = (created.body as { secret: string }).secret
+    return receiver
+  }
+
   beforeAll(async () => {
     postgres = await startPostgres()
     redis = await startRedis()
@@ -51,6 +71,7 @@ describe('graceful shutdown (chaos)', () => {
 
   afterAll(async () => {
     await Promise.all(processes.map(gateway => gateway.dispose()))
+    await Promise.all(receivers.map(receiver => receiver.stop()))
     await removeChaosContainers()
   }, 60_000)
 
@@ -58,9 +79,11 @@ describe('graceful shutdown (chaos)', () => {
     // A window so wide that only the shutdown can release the buffer
     const gateway = await boot({
       INBOUND_ORDER_WINDOW_MS: '600000',
-      INBOUND_ORDER_MAX_HOLD_MS: '600000'
+      INBOUND_ORDER_MAX_HOLD_MS: '600000',
+      WEBHOOK_PRIVATE_HOST_ALLOWLIST: '127.0.0.1'
     })
     const sessionId = await gateway.openSession()
+    const receiver = await subscribe(gateway, sessionId)
     await gateway.emitWhenPresent(sessionId, { event: 'ready', data: {} })
     await gateway.emitWhenPresent(sessionId, late('third', 10))
     await gateway.emitWhenPresent(sessionId, late('first', 30))
@@ -77,8 +100,25 @@ describe('graceful shutdown (chaos)', () => {
     expect(seqs).toEqual([...seqs].sort((a, b) => a - b))
 
     // Nothing is left for the next process to publish a second time
-    const next = await boot({ INBOUND_ORDER_WINDOW_MS: '200', INBOUND_ORDER_MAX_HOLD_MS: '1000' })
+    const next = await boot({
+      INBOUND_ORDER_WINDOW_MS: '200',
+      INBOUND_ORDER_MAX_HOLD_MS: '1000',
+      WEBHOOK_PRIVATE_HOST_ALLOWLIST: '127.0.0.1'
+    })
     expect(await next.unemitted(sessionId)).toEqual([])
+
+    // The webhook has all three, none lost: the delivery queued at the shutdown went out before the
+    // exit or goes out when the next process starts (at least once, so a repeat is allowed)
+    await eventually(
+      () =>
+        ['first', 'second', 'third'].every(id =>
+          receiver.handled.some(received => (received.data as { id?: string }).id === id)
+        ),
+      { what: 'the webhook to receive the three messages', timeoutMs: 60_000 }
+    )
+    const bySeq = [...receiver.handled].sort((a, b) => a.seq - b.seq)
+    const firstOfEach = [...new Set(bySeq.map(received => (received.data as { id: string }).id))]
+    expect(firstOfEach).toEqual(['first', 'second', 'third'])
   }, 240_000)
 
   it('turns /ready false and waits for the send in flight before it exits', async () => {
@@ -91,14 +131,13 @@ describe('graceful shutdown (chaos)', () => {
     await gateway.untilSeen('send-started')
 
     const exiting = gateway.terminate()
-    // The process answers /ready 503, or no longer accepts the connection, once it is stopping
-    await eventually(async () => {
-      try {
-        return (await gateway.request('GET', '/ready', undefined, {})).status === 503
-      } catch {
-        return true
+    // /ready turns 503 at once; the HTTP server is still open while the send is drained
+    await eventually(
+      async () => (await gateway.request('GET', '/ready', undefined, {})).status === 503,
+      {
+        what: '/ready to turn 503'
       }
-    })
+    )
     // The send is held: the process is still draining it
     expect(gateway.hasExited()).toBe(false)
 

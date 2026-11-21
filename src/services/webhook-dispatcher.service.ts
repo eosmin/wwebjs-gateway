@@ -32,6 +32,8 @@ const NOT_QUEUED = 'The delivery could not be queued'
 export class WebhookDispatcherService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(WebhookDispatcherService.name)
   private stop: (() => void) | undefined
+  // Dispatches in flight, for the shutdown to wait for before the delivery queue closes
+  private readonly inFlight = new Set<Promise<void>>()
 
   constructor(
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -44,12 +46,26 @@ export class WebhookDispatcherService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit(): void {
-    this.stop = this.bus.subscribe(ALL_EVENTS, event => this.dispatch(event))
+    this.stop = this.bus.subscribe(ALL_EVENTS, event => this.track(this.dispatch(event)))
   }
 
   onModuleDestroy(): void {
     this.stop?.()
     this.stop = undefined
+  }
+
+  // Resolves once every dispatch started so far has stored and queued its deliveries
+  async drain(): Promise<void> {
+    await Promise.allSettled([...this.inFlight])
+  }
+
+  private track(work: Promise<void>): Promise<void> {
+    this.inFlight.add(work)
+    const forget = (): void => {
+      this.inFlight.delete(work)
+    }
+    void work.then(forget, forget)
+    return work
   }
 
   // Resolves once every delivery was stored and queued; never rejects

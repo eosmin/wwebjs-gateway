@@ -20,6 +20,13 @@ describe('boot with half-dead dependencies (chaos)', () => {
     REDIS_URL: redis.url
   })
 
+  // Every process is registered, so the teardown ends one that never exited
+  const spawn = async (extraEnv: Record<string, string> = {}): Promise<GatewayProcess> => {
+    const gateway = await GatewayProcess.spawn(urls(), extraEnv)
+    processes.push(gateway)
+    return gateway
+  }
+
   beforeAll(async () => {
     postgres = await startPostgres()
     redis = await startRedis()
@@ -38,60 +45,57 @@ describe('boot with half-dead dependencies (chaos)', () => {
   it('exits 1 and names Redis when Redis does not answer inside REDIS_CONNECT_TIMEOUT_MS', async () => {
     await redis.stop()
 
-    const { exit, output } = await GatewayProcess.startExpectingExit(urls(), {
-      REDIS_CONNECT_TIMEOUT_MS: '2000'
-    })
+    const gateway = await spawn({ REDIS_CONNECT_TIMEOUT_MS: '2000' })
+    const exit = await gateway.exited
 
     expect(exit.code).toBe(1)
-    expect(output).toContain('Redis is not reachable')
+    expect(gateway.logs()).toContain('Redis is not reachable')
     // The URL carries the password: only the host and the port are written
-    expect(output).not.toContain(redis.url)
+    expect(gateway.logs()).not.toContain(redis.url)
   }, 120_000)
 
   it('exits 1 and says Postgres cannot be reached when it is down for the whole retry budget', async () => {
     await postgres.stop()
 
-    const { exit, output } = await GatewayProcess.startExpectingExit(urls())
+    const gateway = await spawn()
+    const exit = await gateway.exited
 
     expect(exit.code).toBe(1)
-    expect(output).toContain('Startup failed')
+    expect(gateway.logs()).toContain('Startup failed')
     // The connection string (user and password) is never in the line
-    expect(output).not.toContain(postgres.url)
+    expect(gateway.logs()).not.toContain(postgres.url)
   }, 180_000)
 
   it('starts by itself when Redis comes back while the start is waiting for it', async () => {
     await redis.stop()
-    const starting = GatewayProcess.start(urls(), { REDIS_CONNECT_TIMEOUT_MS: '60000' })
-    processes.push(await Promise.race([starting, redis.start().then(() => starting)]))
+    const gateway = await spawn({ REDIS_CONNECT_TIMEOUT_MS: '60000' })
+    // The process has tried Redis and is waiting: only then does the server return
+    await gateway.untilLogged('Redis connection error')
+    await redis.start()
 
-    const gateway = processes.at(-1)
-    if (gateway === undefined) throw new Error('the gateway did not start')
+    await gateway.untilListening()
     await eventually(
       async () => (await gateway.request('GET', '/ready', undefined, {})).status === 200,
-      {
-        what: '/ready to answer 200'
-      }
+      { what: '/ready to answer 200' }
     )
   }, 180_000)
 
   it('starts by itself when Postgres comes back inside its retry budget', async () => {
     await postgres.stop()
-    const starting = GatewayProcess.start(urls())
-    processes.push(await Promise.race([starting, postgres.start().then(() => starting)]))
+    const gateway = await spawn()
+    await gateway.untilLogged('Postgres connection attempt 1 failed')
+    await postgres.start()
 
-    const gateway = processes.at(-1)
-    if (gateway === undefined) throw new Error('the gateway did not start')
+    await gateway.untilListening()
     await eventually(
       async () => (await gateway.request('GET', '/ready', undefined, {})).status === 200,
-      {
-        what: '/ready to answer 200'
-      }
+      { what: '/ready to answer 200' }
     )
   }, 180_000)
 
   it('answers /health 200 and /ready 503 while a dependency is down after the start, and the process stays up', async () => {
-    const gateway = await GatewayProcess.start(urls())
-    processes.push(gateway)
+    const gateway = await spawn()
+    await gateway.untilListening()
     await redis.stop()
 
     await eventually(

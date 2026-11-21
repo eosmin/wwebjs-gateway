@@ -107,6 +107,29 @@ describe('WebhookDispatcherService', () => {
     expect(ctx.enqueue).toHaveBeenCalledTimes(1)
   })
 
+  it('drain waits for the dispatches of the events the bus delivered', async () => {
+    const ctx = setup()
+    let finish: (webhooks: ReturnType<typeof webhook>[]) => void = () => undefined
+    ctx.forEvent.mockReturnValue(
+      new Promise(resolve => {
+        finish = resolve
+      })
+    )
+    ctx.bus.publish(event('session_status', { status: 'ready' }))
+
+    let drained = false
+    const draining = ctx.service.drain().then(() => {
+      drained = true
+    })
+    await new Promise(resolve => setImmediate(resolve))
+    expect(drained).toBe(false)
+
+    finish([webhook('w1')])
+    await draining
+
+    expect(ctx.enqueue).toHaveBeenCalledTimes(1)
+  })
+
   it('stores a row and queues a job per webhook, with the same delivery id', async () => {
     const ctx = setup()
     ctx.forEvent.mockResolvedValue([webhook('w1'), webhook('w2', { sessionId: 'main' })])
