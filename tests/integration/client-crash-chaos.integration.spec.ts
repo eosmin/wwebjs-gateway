@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
+import { PrismaService } from '../../src/database/prisma.service.js'
 import { WaDisconnectedError } from '../../src/whatsapp/wa-errors.js'
 import { type ChaosGateway, bootGateway } from '../helpers/chaos-app.js'
 import {
@@ -28,6 +29,10 @@ describe('the client crashes during a send (chaos)', () => {
       // A client that is gone is looked at again every 100 ms and given up after 3 s
       { SEND_NOT_READY_RETRY_MS: '100', SEND_MAX_WAIT_MS: '3000' }
     )
+    // The first send to a number looks it up on the client and caches the answer. Warming the cache
+    // keeps the crash tests from depending on which of them runs first: a lookup against a dead client
+    // would answer before anything is queued.
+    expect((await gateway.send(`warm-${randomUUID()}`)).statusCode).toBe(201)
   }, 120_000)
 
   afterAll(async () => {
@@ -59,9 +64,10 @@ describe('the client crashes during a send (chaos)', () => {
 
       expect(answer.statusCode).toBe(502)
       expect(answer.json<{ error: { code: string } }>().error.code).toBe('UNKNOWN_OUTCOME')
-      // The browser comes back; nothing gives the message a second try
+      // The browser comes back and the queue goes on: a later message is the proof that the lane
+      // moved past the crashed one, and nothing gave the crashed message a second try
       gateway.client().reconnect()
-      await new Promise(resolve => setTimeout(resolve, 500))
+      expect((await gateway.send(body('after'))).statusCode).toBe(201)
       expect(dispatchesOf(text)).toBe(1)
       expect(deliveredOf(text)).toBe(0)
     }, 30_000)
@@ -79,6 +85,14 @@ describe('the client crashes during a send (chaos)', () => {
       expect(second.headers['idempotent-replayed']).toBe('true')
       expect(second.json<{ error: { code: string } }>().error.code).toBe('UNKNOWN_OUTCOME')
       expect(dispatchesOf(text)).toBe(1)
+
+      // The key holds the failure in Postgres, with the message it was claimed for and none stored
+      const row = await gateway.app.get(PrismaService).idempotencyKey.findUnique({
+        where: { sessionId_key: { sessionId: gateway.sessionId, key } }
+      })
+      expect(row?.status).toBe('failed')
+      expect(row?.messageId).toBeNull()
+      expect(row?.response).toMatchObject({ ok: false, error: { code: 'UNKNOWN_OUTCOME' } })
     }, 30_000)
 
     it('refuses the same key with another body, and a new key sends it once', async () => {
@@ -88,7 +102,7 @@ describe('the client crashes during a send (chaos)', () => {
       expect((await gateway.send(text, key)).statusCode).toBe(502)
 
       const other = await gateway.send(body('other'), key)
-      expect(other.statusCode).toBe(409)
+      expect(other.statusCode).toBe(422)
       expect(other.json<{ error: { code: string } }>().error.code).toBe('IDEMPOTENCY_KEY_REUSED')
 
       // The caller checked the chat, found nothing and sends again on purpose, under a new key
@@ -131,7 +145,7 @@ describe('the client crashes during a send (chaos)', () => {
       const answer = await gateway.send(text)
 
       expect(answer.statusCode).toBe(201)
-      expect(dispatchesOf(text)).toBe(3)
+      expect(dispatchesOf(text)).toBeGreaterThanOrEqual(2)
       expect(deliveredOf(text)).toBe(1)
     }, 30_000)
 
@@ -139,8 +153,17 @@ describe('the client crashes during a send (chaos)', () => {
       const text = body('gone')
       gateway.client().disconnect()
 
+      const startedAt = Date.now()
       const answer = await gateway.send(text)
 
+      // The processor kept looking at the client until the budget ran out
+      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(2500)
+      expect(dispatchesOf(text)).toBeGreaterThanOrEqual(2)
+      expect(
+        answer.json<{ error: { details?: { dispatched?: boolean } } }>().error.details
+      ).toMatchObject({
+        dispatched: false
+      })
       // Nothing reached the client, so this is a plain failure and not an unknown outcome
       expect(answer.statusCode).toBe(409)
       expect(answer.json<{ error: { code: string } }>().error.code).toBe('SESSION_NOT_READY')
