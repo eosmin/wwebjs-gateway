@@ -274,8 +274,23 @@ export class WebhookDeliveriesService {
     try {
       await this.queue.enqueue({ deliveryId: row.id, webhookId: row.webhookId, envelope })
     } catch (error: unknown) {
-      await this.deliveries.failUnqueued(row.id, NOT_QUEUED)
-      throw error
+      // What the caller reads is fixed, whatever else fails: the cause is the address of Redis or a
+      // stack, and the log has the kind of it
+      this.logger.error(`Delivery ${row.id} could not be queued: ${errorKind(error)}`)
+      try {
+        await this.deliveries.failUnqueued(row.id, NOT_QUEUED)
+      } catch (failure: unknown) {
+        this.logger.error(`Delivery ${row.id} could not be marked failed: ${errorKind(failure)}`)
+      }
+      throw new ServiceBusyError(
+        'QUEUE_UNAVAILABLE',
+        Math.max(1, Math.ceil(this.config.SEND_ENQUEUE_TIMEOUT_MS / 1000)),
+        true,
+        'The delivery queue (Redis) is not reachable, so the delivery was not queued. It is stored as a dead letter, and `retry` sends it once Redis is back',
+        { queued: false }
+      )
     }
   }
 }
+
+const errorKind = (error: unknown): string => (error instanceof Error ? error.name : typeof error)

@@ -111,7 +111,7 @@ function setup() {
     deliveries as unknown as DeliveriesRepository,
     sessions as unknown as SessionsRepository,
     queue as unknown as DeliveryQueueService,
-    { WEBHOOK_TEST_MAX_PER_MINUTE: 3 } as AppConfig
+    { WEBHOOK_TEST_MAX_PER_MINUTE: 3, SEND_ENQUEUE_TIMEOUT_MS: 2500 } as AppConfig
   )
   const seed = (...rows: WebhookDelivery[]): void => {
     for (const row of rows) store.set(row.id, row)
@@ -193,8 +193,16 @@ describe('WebhookDeliveriesService.test', () => {
     const { service, deliveries, queue } = setup()
     queue.enqueue.mockRejectedValueOnce(new Error('redis down'))
 
-    await expect(service.test(webhook(), {})).rejects.toThrow('redis down')
+    const refused = await rejection(service.test(webhook(), {}))
 
+    expect(refused).toBeInstanceOf(ServiceBusyError)
+    expect(refused).toMatchObject({
+      code: 'QUEUE_UNAVAILABLE',
+      retryAfterSeconds: 3,
+      nothingQueued: true
+    })
+    // The cause of the failure (the address of Redis, say) is not in what the caller reads
+    expect((refused as Error).message).not.toMatch(/redis down/)
     expect(deliveries.failUnqueued).toHaveBeenCalledWith(uuid(900), expect.any(String))
   })
 })
@@ -240,7 +248,7 @@ describe('WebhookDeliveriesService.test, the limit of pings', () => {
     const { service, queue } = setup()
     queue.enqueue.mockRejectedValue(new Error('redis down'))
     for (let i = 0; i < 5; i += 1) {
-      await expect(service.test(webhook(), {})).rejects.toThrow('redis down')
+      await expect(service.test(webhook(), {})).rejects.toBeInstanceOf(ServiceBusyError)
     }
     queue.enqueue.mockResolvedValue(undefined)
 
@@ -379,12 +387,25 @@ describe('WebhookDeliveriesService.retry', () => {
     expect(store.get(uuid(4))?.status).toBe('failed')
   })
 
+  it('answers QUEUE_UNAVAILABLE even when the row cannot be marked failed either', async () => {
+    const { service, deliveries, queue, seed } = setup()
+    seed(delivery(4))
+    queue.enqueue.mockRejectedValueOnce(new Error('redis down'))
+    deliveries.failUnqueued.mockRejectedValueOnce(new Error('database down'))
+
+    await expect(service.retry(WEBHOOK_ID, uuid(4))).rejects.toMatchObject({
+      code: 'QUEUE_UNAVAILABLE'
+    })
+  })
+
   it('sends it back to the dead letters when the queue fails', async () => {
     const { service, deliveries, queue, seed } = setup()
     seed(delivery(4))
     queue.enqueue.mockRejectedValueOnce(new Error('redis down'))
 
-    await expect(service.retry(WEBHOOK_ID, uuid(4))).rejects.toThrow('redis down')
+    await expect(service.retry(WEBHOOK_ID, uuid(4))).rejects.toMatchObject({
+      code: 'QUEUE_UNAVAILABLE'
+    })
 
     expect(deliveries.failUnqueued).toHaveBeenCalledWith(uuid(4), expect.any(String))
   })
@@ -472,7 +493,9 @@ describe('WebhookDeliveriesService.retryFailed', () => {
     seed(delivery(1), delivery(2))
     queue.enqueue.mockRejectedValueOnce(new Error('redis down'))
 
-    await expect(service.retryFailed(WEBHOOK_ID)).rejects.toThrow('redis down')
+    await expect(service.retryFailed(WEBHOOK_ID)).rejects.toMatchObject({
+      code: 'QUEUE_UNAVAILABLE'
+    })
 
     expect(queue.enqueue).toHaveBeenCalledTimes(1)
     expect([...store.values()].filter(row => row.status === 'failed')).toHaveLength(1)
