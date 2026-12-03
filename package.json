@@ -14,7 +14,7 @@
     "build": "nest build",
     "start": "node dist/main.js",
     "test": "tsx scripts/jest-strict.ts",
-    "test:watch": "jest --watch",
+    "test:watch": "jest --watch --maxWorkers=50%",
     "test:cov": "tsx scripts/jest-strict.ts --coverage",
     "test:integration": "jest -c jest.integration.config.cts --runInBand",
     "test:integration:cov": "jest -c jest.integration.config.cts --runInBand --coverage",
