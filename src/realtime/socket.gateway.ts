@@ -22,6 +22,7 @@ import {
 } from '../common/errors.js'
 import { describeException } from '../common/filters/all-exceptions.filter.js'
 import { resolveClientIp } from '../common/lib/client-ip.js'
+import { LogThrottle } from '../common/lib/log-throttle.js'
 import { hasPrototypeKey } from '../common/lib/prototype-keys.js'
 import { type Principal, assertScope, assertSessionAccess } from '../common/principal.js'
 import { APP_CONFIG } from '../config/config.module.js'
@@ -57,6 +58,7 @@ import {
 // open for as long as the socket lives
 const REVALIDATE_INTERVAL_MS = 30_000
 const ENVIRONMENT_KEY = 'environment'
+const DATABASE_LOG_INTERVAL_MS = 30_000
 
 interface Subscription {
   sessionId: string
@@ -105,6 +107,7 @@ export class SocketGateway
   implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect, OnModuleInit, OnModuleDestroy
 {
   private readonly logger = new Logger(SocketGateway.name)
+  private readonly databaseDown = new LogThrottle(DATABASE_LOG_INTERVAL_MS)
   private readonly handshakes = new WeakMap<Socket, Handshake>()
   private readonly clients = new Map<Socket, ClientState>()
   // Who follows what: a session id, or `*`
@@ -620,9 +623,18 @@ export class SocketGateway
     }
   }
 
+  // The Prisma message carries the query and the address of the server: a summary, not the error
+  private logDatabaseDown(): void {
+    const line = this.databaseDown.next()
+    if (line === undefined) return
+    const more = line.suppressed === 0 ? '' : ` (${line.suppressed} more since the last line)`
+    this.logger.error(`The database cannot be reached; commands are refused${more}`)
+  }
+
   private failure(error: unknown): SocketFailure {
     const { status, ...body } = describeException(error, this.config.NODE_ENV === 'production')
-    if (status >= 500) this.logger.error(error)
+    if (body.code === ErrorCode.DATABASE_UNAVAILABLE) this.logDatabaseDown()
+    else if (status >= 500) this.logger.error(error)
     return {
       ok: false,
       error: {

@@ -1,5 +1,6 @@
 import type { AddressInfo } from 'node:net'
 
+import { Logger } from '@nestjs/common'
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify'
 import { Test } from '@nestjs/testing'
 import { type Socket, io } from 'socket.io-client'
@@ -17,6 +18,14 @@ import { ChatsService } from '../services/chats.service.js'
 import type { EventEnvelope } from '../types/events.js'
 import { EventBusService } from '../whatsapp/event-bus.service.js'
 import { SessionManager } from '../whatsapp/session-manager.service.js'
+
+// The predicate has its own spec (it needs Prisma, which only src/database imports): here it only
+// has to turn what it accepts into the error of the contract
+jest.mock('../database/db-errors.js', () => ({
+  ...jest.requireActual<object>('../database/db-errors.js'),
+  isDatabaseUnavailable: (error: unknown) =>
+    error instanceof Error && error.message.startsWith("Can't reach database server")
+}))
 
 import { EventReplayService, type ReplayPage } from './event-replay.service.js'
 import { OperationDispatcherService } from './operation-dispatcher.service.js'
@@ -484,6 +493,28 @@ describe('SocketGateway', () => {
       })
 
       expect(ack).toEqual({ ok: false, error: { code: 'CHAT_NOT_FOUND', message: 'No such chat' } })
+    })
+
+    it('answers DATABASE_UNAVAILABLE without logging the address of the server', async () => {
+      setState.mockRejectedValue(new Error("Can't reach database server at 10.0.0.5:5432"))
+      const logged = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined)
+      try {
+        const socket = await connect('sales-events')
+        const body = {
+          op: 'chat.state',
+          sessionId: 'sales',
+          params: { chatId: 'c', state: 'typing' }
+        }
+
+        const ack = await ask(socket, 'command', body)
+        await ask(socket, 'command', body)
+
+        expect(errorCode(ack as never)).toBe('DATABASE_UNAVAILABLE')
+        expect(logged).toHaveBeenCalledTimes(1)
+        expect(String(logged.mock.calls[0]?.[0])).not.toContain('10.0.0.5')
+      } finally {
+        logged.mockRestore()
+      }
     })
 
     it('limits the commands one socket may have running', async () => {
