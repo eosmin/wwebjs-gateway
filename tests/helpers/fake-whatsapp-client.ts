@@ -152,6 +152,12 @@ export class FakeWhatsAppClient implements WhatsAppClientPort {
     return this
   }
 
+  // Drops what `failNext` queued and no call consumed
+  clearFailures(method: PortMethod): this {
+    this.failures.delete(method)
+    return this
+  }
+
   // The browser died: everything but the lifecycle calls rejects with WaDisconnectedError
   disconnect(): this {
     this.connected = false

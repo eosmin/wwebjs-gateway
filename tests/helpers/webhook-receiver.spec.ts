@@ -222,6 +222,80 @@ describe('WebhookReceiver', () => {
     expect(receiver.handled).toHaveLength(1)
   })
 
+  it('answers one status to every request while it is told to, and then recovers', async () => {
+    const body = envelope(1)
+    const headers = { ...sign(body), 'x-gateway-delivery': 'd1' }
+    receiver.failAll(500)
+
+    expect([await post(body, headers), await post(body, headers)]).toEqual([500, 500])
+    expect(receiver.handled).toEqual([])
+    receiver.failAll(undefined)
+
+    expect(await post(body, headers)).toBe(200)
+    expect(receiver.handled).toHaveLength(1)
+  })
+
+  it('holds a verified request open while it hangs and answers 504 when it stops', async () => {
+    const body = envelope(1)
+    const headers = { ...sign(body), 'x-gateway-delivery': 'd1' }
+    receiver.hang(true)
+
+    const waiting = post(body, headers)
+    await receiver.whenHeld(1)
+    expect(receiver.hung).toBe(1)
+    expect(receiver.peakHung).toBe(1)
+    receiver.hang(false)
+
+    expect(await waiting).toBe(504)
+    expect(receiver.hung).toBe(0)
+    expect(receiver.handled).toEqual([])
+  })
+
+  it('answers 401 to a bad signature before it fails or hangs, and leaves the queued failures alone', async () => {
+    const body = envelope(1)
+    const good = { ...sign(body), 'x-gateway-delivery': 'd1' }
+    receiver.failNext(503)
+    receiver.failAll(500)
+    receiver.hang(true)
+
+    expect(await post(body, { ...sign(body, 'whsec_other'), 'x-gateway-delivery': 'd1' })).toBe(401)
+    receiver.hang(false)
+    expect(await post(body, good)).toBe(503)
+    expect(await post(body, good)).toBe(500)
+  })
+
+  it('lists the deliveries it answered 2xx, repeats included', async () => {
+    const body = envelope(1)
+    const headers = { ...sign(body), 'x-gateway-delivery': 'd1' }
+    receiver.failNext(500)
+
+    await post(body, headers)
+    await post(body, headers)
+    await post(body, headers)
+
+    expect(receiver.acknowledged).toEqual(['d1', 'd1'])
+    expect(receiver.handled).toHaveLength(1)
+  })
+
+  it('stops while a request is held without waiting for it', async () => {
+    const body = envelope(1)
+    receiver.hang(true)
+    const waiting = post(body, { ...sign(body), 'x-gateway-delivery': 'd1' }).catch(() => 0)
+    await receiver.whenHeld(1)
+
+    await receiver.stop()
+
+    expect(await waiting).toBe(0)
+  })
+
+  it('does not hold a request it refused for its signature', async () => {
+    const body = envelope(1)
+    receiver.hang(true)
+
+    expect(await post(body, { ...sign(body, 'whsec_other'), 'x-gateway-delivery': 'd1' })).toBe(401)
+    expect(receiver.hung).toBe(0)
+  })
+
   it('answers 400 to a body that is not an event', async () => {
     const body = 'not json'
 
