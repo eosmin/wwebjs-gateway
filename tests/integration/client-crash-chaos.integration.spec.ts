@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
+import { Queue } from 'bullmq'
+
 import { WaDisconnectedError } from '../../src/whatsapp/wa-errors.js'
 import { type ChaosGateway, bootGateway } from '../helpers/chaos-app.js'
 import {
@@ -37,7 +39,7 @@ describe('the client crashes during a send (chaos)', () => {
     // keeps the crash tests from depending on which of them runs first: a lookup against a dead client
     // would answer before anything is queued.
     expect((await running().send(`warm-${randomUUID()}`)).statusCode).toBe(201)
-  }, 120_000)
+  }, 180_000)
 
   afterAll(async () => {
     await gateway?.close().catch(() => undefined)
@@ -46,7 +48,7 @@ describe('the client crashes during a send (chaos)', () => {
 
   afterEach(() => {
     // A test that failed between a crash and the reconnect must not leave the client dead
-    gateway?.client().reconnect().unscript('sendMessage')
+    gateway?.client().reconnect().unscript('sendMessage').clearFailures('sendMessage')
   })
 
   const dispatchesOf = (body: string): number =>
@@ -59,6 +61,20 @@ describe('the client crashes during a send (chaos)', () => {
       .client()
       .sent.filter(message => message.body === body).length
   const body = (label: string): string => `${label}-${randomUUID()}`
+  // The jobs of the session that are not finished
+  const openJobs = async (): Promise<number> => {
+    // Imported here for the same reason as PrismaService below
+    const { RedisService } = await import('../../src/infra/redis/redis.service.js')
+    const { sendQueueName } = await import('../../src/services/send-queue.service.js')
+    const queue = new Queue(sendQueueName(running().sessionId), {
+      connection: running().app.get(RedisService).client
+    })
+    try {
+      return await queue.getJobCountByTypes('active', 'waiting', 'prioritized', 'delayed')
+    } finally {
+      await queue.close()
+    }
+  }
   const died = (): WaDisconnectedError => new WaDisconnectedError('sendMessage', true)
 
   describe('with the call in flight', () => {
@@ -124,24 +140,31 @@ describe('the client crashes during a send (chaos)', () => {
     it('does not stop the queue: the message behind it goes out once the client is back', async () => {
       const crashed = body('crashed')
       const behind = body('behind')
-      running().client().failNext('sendMessage', died())
+      // The first call stays in flight until the test lets the browser die under it
+      let die = (): void => undefined
+      const dying = new Promise<void>(resolve => (die = resolve))
+      running()
+        .client()
+        .script('sendMessage', async () => {
+          running().client().unscript('sendMessage')
+          await dying
+          throw died()
+        })
 
-      // Both are accepted together; the queue runs them one at a time, in order
-      const [first, second] = await Promise.all([
-        running().send(crashed),
-        (async () => {
-          await eventually(() => dispatchesOf(crashed) === 1, { what: 'the crashed send' })
-          running().client().disconnect()
-          const pending = running().send(behind)
-          // The client is looked at again, not given up on, and the message is not lost
-          await eventually(() => dispatchesOf(behind) >= 2, { what: 'the retry of the next send' })
-          running().client().reconnect()
-          return pending
-        })()
-      ])
+      const first = running().send(crashed)
+      await eventually(() => dispatchesOf(crashed) === 1, { what: 'the crashed send' })
+      const second = running().send(behind)
+      // Both are in the queue, one in hand and one waiting behind it, before anything fails
+      await eventually(async () => (await openJobs()) === 2, { what: 'the send queued behind' })
+      expect(dispatchesOf(behind)).toBe(0)
+      running().client().disconnect()
+      die()
 
-      expect(first.statusCode).toBe(502)
-      expect(second.statusCode).toBe(201)
+      expect((await first).statusCode).toBe(502)
+      // The client is looked at again, not given up on, and the message is not lost
+      await eventually(() => dispatchesOf(behind) >= 2, { what: 'the retry of the next send' })
+      running().client().reconnect()
+      expect((await second).statusCode).toBe(201)
       expect(deliveredOf(crashed)).toBe(0)
       expect(deliveredOf(behind)).toBe(1)
     }, 60_000)
@@ -155,7 +178,7 @@ describe('the client crashes during a send (chaos)', () => {
       const answer = await running().send(text)
 
       expect(answer.statusCode).toBe(201)
-      expect(dispatchesOf(text)).toBeGreaterThanOrEqual(2)
+      expect(dispatchesOf(text)).toBe(3)
       expect(deliveredOf(text)).toBe(1)
     }, 30_000)
 
