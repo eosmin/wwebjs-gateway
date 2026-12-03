@@ -1,5 +1,10 @@
 module.exports = {
   testEnvironment: 'node',
+  // `process.hrtime` stays real under `jest.useFakeTimers()`. The Node metrics of a MetricsService keep
+  // intervals that cannot be stopped and measure with it: a faked value in between makes the next tick
+  // record one sample for every 100 ms of uptime of the machine, and the worker spins until it is
+  // force exited. A spec that passes its own `doNotFake` repeats 'hrtime' (this list is replaced).
+  fakeTimers: { doNotFake: ['hrtime'] },
   setupFiles: ['<rootDir>/tests/helpers/env.ts'],
   transform: { '^.+\\.tsx?$': ['ts-jest', { tsconfig: '<rootDir>/tsconfig.spec.json' }] },
   moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json'],

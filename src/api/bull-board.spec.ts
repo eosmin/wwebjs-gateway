@@ -201,7 +201,9 @@ describe('setupBullBoard', () => {
     })
 
     it('forgets the failures once the minute has passed', async () => {
-      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval'] })
+      jest.useFakeTimers({
+        doNotFake: ['hrtime', 'nextTick', 'setImmediate', 'setTimeout', 'setInterval']
+      })
       try {
         for (let attempt = 0; attempt < 10; attempt += 1) {
           await server.inject({ method: 'GET', url: BULL_BOARD_PATH })
