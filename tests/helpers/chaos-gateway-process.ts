@@ -50,6 +50,25 @@ async function main(): Promise<void> {
           const client = factory.clientFor(command.sessionId)
           value = client !== undefined && client.callsOf('initialize').length > 0
           if (value === true) client?.emit(command.event as never)
+        } else if (command.cmd === 'history') {
+          const client = factory.clientFor(command.sessionId)
+          value = client !== undefined && client.callsOf('initialize').length > 0
+          client?.script('getChats', () => [
+            {
+              id: command.chatId,
+              archived: false,
+              isGroup: false,
+              isReadOnly: false,
+              isMuted: false,
+              muteExpiration: 0,
+              name: command.chatId,
+              timestamp: Math.floor(Date.now() / 1000),
+              unreadCount: command.messages.length,
+              pinned: false,
+              isLocked: false
+            }
+          ])
+          client?.script('fetchMessages', () => command.messages as never)
         } else if (command.cmd === 'unemitted') {
           value = (await messages.listUnemitted(command.sessionId)).map(row => row.id)
         } else if (command.cmd === 'hold-sends') {

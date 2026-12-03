@@ -16,6 +16,13 @@ interface UnemittedCommand {
   cmd: 'unemitted'
   sessionId: string
 }
+// What WhatsApp holds for one chat, for the reconciliation of the next `ready`
+interface HistoryCommand {
+  cmd: 'history'
+  sessionId: string
+  chatId: string
+  messages: unknown[]
+}
 interface HoldSendsCommand {
   cmd: 'hold-sends'
   sessionId: string
@@ -23,7 +30,8 @@ interface HoldSendsCommand {
 interface ReleaseSendsCommand {
   cmd: 'release-sends'
 }
-export type CommandBody = EmitCommand | UnemittedCommand | HoldSendsCommand | ReleaseSendsCommand
+export type CommandBody =
+  EmitCommand | UnemittedCommand | HistoryCommand | HoldSendsCommand | ReleaseSendsCommand
 export type ChildCommand = CommandBody & { id: number }
 
 export type ChildMessage =
@@ -257,6 +265,13 @@ export class GatewayProcess {
       what: `the client of ${sessionId} to exist`,
       timeoutMs: 60_000
     })
+  }
+
+  async historyWhenPresent(sessionId: string, chatId: string, messages: unknown[]): Promise<void> {
+    await eventually(
+      async () => (await this.command({ cmd: 'history', sessionId, chatId, messages })) === true,
+      { what: `the client of ${sessionId} to exist`, timeoutMs: 60_000 }
+    )
   }
 
   // The ids of the messages of the session stored and not yet published

@@ -1,7 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { WaDisconnectedError, WaOperationError } from '../../src/whatsapp/wa-errors.js'
+import {
+  WaDisconnectedError,
+  WaOperationError,
+  WaTimeoutError
+} from '../../src/whatsapp/wa-errors.js'
 import type { ClientEvent } from '../../src/whatsapp/whatsapp-client.port.js'
 
 import {
@@ -144,6 +148,16 @@ describe('FakeWhatsAppClient', () => {
       fake.unscript('getPollVotes')
 
       expect(await fake.getPollVotes('m')).toEqual([])
+    })
+
+    it('forgets the failures no call consumed after clearFailures', async () => {
+      const fake = new FakeWhatsAppClient()
+      await fake.initialize()
+      fake.failNext('getPollVotes', new WaTimeoutError('getPollVotes', false), 2)
+
+      fake.clearFailures('getPollVotes')
+
+      await expect(fake.getPollVotes('m')).resolves.toEqual([])
     })
 
     it('uses the script instead of the default', async () => {

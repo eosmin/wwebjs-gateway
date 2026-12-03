@@ -1,7 +1,7 @@
 import { performance } from 'node:perf_hooks'
 
 import { Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common'
-import { type Job, UnrecoverableError, Worker } from 'bullmq'
+import { type Job, DelayedError, UnrecoverableError, Worker } from 'bullmq'
 
 import { NotFoundError, ValidationError } from '../common/errors.js'
 import { signWebhook } from '../common/lib/crypto.js'
@@ -40,7 +40,7 @@ export class DeliveryAttemptFailed extends Error {
 }
 
 // What the processor reads of a BullMQ job: the tests hand it exactly this
-export type DeliveryJob = Pick<Job, 'data' | 'attemptsMade' | 'opts'>
+export type DeliveryJob = Pick<Job, 'data' | 'attemptsMade' | 'opts' | 'moveToDelayed'>
 
 const MIN_LOCK_MS = 30_000
 // The lock covers the address check (5 s), the request and the write of the row, and BullMQ renews
@@ -55,9 +55,17 @@ const RECORD_ATTEMPTS = 3
 const RECORD_BACKOFF_MS = 100
 const RECORD_BACKOFF_MAX_MS = 400
 
+// A delivery that finds its webhook at the limit of deliveries in flight goes back to the queue for
+// this long (plus up to the same again, so the deferred ones do not return together)
+const DEFER_MS = 500
+
 const DISABLED = 'The webhook is disabled'
 const NO_CREDENTIAL = 'The event is stored without its credential and cannot be sent again'
 const NOT_COMPLETED = 'The delivery could not be completed'
+
+type SendOutcome =
+  | { delivered: true; statusCode: number }
+  | { delivered: false; statusCode: number | null; error: string }
 
 const isSuccess = (statusCode: number): boolean => statusCode >= 200 && statusCode < 300
 
@@ -83,6 +91,9 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(DeliveryProcessor.name)
   private readonly userAgent = `wwebjs-gateway/${readPackageInfo().gatewayVersion}`
   private worker: Worker | undefined
+  // The deliveries of each webhook in flight in this process. The gateway runs as one instance, so
+  // memory is the right place for the count (a second instance would hold a limit of its own).
+  private readonly inFlight = new Map<string, number>()
 
   constructor(
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -98,7 +109,7 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
         'ALLOW_PRIVATE_WEBHOOK_TARGETS is on: webhooks may point at private and loopback addresses. Development only.'
       )
     }
-    const worker = new Worker(DELIVERY_QUEUE_NAME, job => this.process(job), {
+    const worker = new Worker(DELIVERY_QUEUE_NAME, (job, token) => this.process(job, token), {
       connection: this.redis.client,
       concurrency: this.config.WEBHOOK_WORKER_CONCURRENCY,
       lockDuration: Math.max(MIN_LOCK_MS, this.config.WEBHOOK_TIMEOUT_MS + LOCK_MARGIN_MS)
@@ -127,12 +138,29 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
   // retry it. What it resolves with is kept by BullMQ as the result of the job and is how the sweep
   // of stale rows learns, when the row could not be written, whether the receiver has the event:
   // `delivered` (it answered 2xx) or `dropped` (the job ended without an attempt). Only that literal.
-  async process(job: DeliveryJob): Promise<DeliveryOutcome> {
+  async process(job: DeliveryJob, token?: string): Promise<DeliveryOutcome> {
     const parsed = DeliveryJobData.safeParse(job.data)
     // Retrying a job that is not a delivery would only fail again
     if (!parsed.success) throw new UnrecoverableError('The job is not a delivery')
-    const { deliveryId, webhookId, envelope } = parsed.data
+    const { webhookId } = parsed.data
 
+    // A webhook that does not answer holds each of its requests for WEBHOOK_TIMEOUT_MS: without a
+    // limit, its deliveries would take every slot of the worker and the other webhooks would wait.
+    // The check comes first, so a deferred job costs no read of the database on each pass.
+    if (!this.acquire(webhookId)) {
+      await job.moveToDelayed(Date.now() + DEFER_MS + Math.random() * DEFER_MS, token)
+      // BullMQ leaves the job in the delayed set, and the attempt does not count
+      throw new DelayedError()
+    }
+    try {
+      return await this.attempt(job, parsed.data)
+    } finally {
+      this.release(webhookId)
+    }
+  }
+
+  private async attempt(job: DeliveryJob, data: DeliveryJobData): Promise<DeliveryOutcome> {
+    const { deliveryId, webhookId, envelope } = data
     const webhook = await this.readWebhook(webhookId)
     if (webhook === undefined) {
       this.drop(deliveryId, 'its webhook no longer exists')
@@ -178,14 +206,24 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
     throw new DeliveryAttemptFailed(outcome.error)
   }
 
+  private acquire(webhookId: string): boolean {
+    const running = this.inFlight.get(webhookId) ?? 0
+    if (running >= this.config.WEBHOOK_MAX_CONCURRENT_PER_WEBHOOK) return false
+    this.inFlight.set(webhookId, running + 1)
+    return true
+  }
+
+  private release(webhookId: string): void {
+    const running = (this.inFlight.get(webhookId) ?? 1) - 1
+    if (running <= 0) this.inFlight.delete(webhookId)
+    else this.inFlight.set(webhookId, running)
+  }
+
   private async send(
     webhook: Webhook,
     deliveryId: string,
     envelope: DeliveryJobData['envelope']
-  ): Promise<
-    | { delivered: true; statusCode: number }
-    | { delivered: false; statusCode: number | null; error: string }
-  > {
+  ): Promise<SendOutcome> {
     // The body is built once: the bytes that are signed are the bytes that are sent
     const body = JSON.stringify(envelope)
     const timestamp = Math.floor(Date.now() / 1000)

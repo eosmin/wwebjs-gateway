@@ -115,4 +115,30 @@ describe('crash while an order buffer holds messages (chaos)', () => {
     await third.untilPublished(1, sessionId)
     expect(third.messageIds(sessionId)).toEqual(['sentinel'])
   }, 240_000)
+
+  it('recovers on `ready` what arrived while it was down, and repeats nothing it held', async () => {
+    const crashed = await boot({
+      INBOUND_ORDER_WINDOW_MS: '600000',
+      INBOUND_ORDER_MAX_HOLD_MS: '600000'
+    })
+    const sessionId = await crashed.openSession()
+    await crashed.emitWhenPresent(sessionId, { event: 'ready', data: {} })
+    const held = late('held', 30)
+    await crashed.emitWhenPresent(sessionId, held)
+    await crashed.untilUnemitted(sessionId, 1)
+    await crashed.kill()
+    // Written while no process ran: only the history of WhatsApp has it
+    const missed = late('missed', 20)
+
+    const restarted = await boot({
+      INBOUND_ORDER_WINDOW_MS: '200',
+      INBOUND_ORDER_MAX_HOLD_MS: '1000'
+    })
+    await restarted.historyWhenPresent(sessionId, CHAT, [held.data, missed.data])
+    await restarted.emitWhenPresent(sessionId, { event: 'ready', data: {} })
+    await restarted.untilPublished(2, sessionId)
+    await restarted.untilUnemitted(sessionId, 0)
+
+    expect(restarted.messageIds(sessionId).sort()).toEqual(['held', 'missed'])
+  }, 240_000)
 })

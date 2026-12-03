@@ -18,6 +18,14 @@ import { REDACTED_EVENTS } from './webhook-payload.js'
 export const DELIVERY_QUEUE_NAME = 'webhook-deliveries'
 export const DELIVER_JOB_NAME = 'deliver'
 
+// The add was sent and not confirmed in time: the job may or may not be in the queue
+export class QueueUnconfirmedError extends Error {
+  constructor(options?: ErrorOptions) {
+    super('The delivery queue (Redis) did not confirm the job in time', options)
+    this.name = 'QueueUnconfirmedError'
+  }
+}
+
 const EVENT_NAME = /^[a-z][a-z0-9_]{0,63}$/
 
 // The event as it is POSTed. The job carries all of it (Redis persists it); the copy in the
@@ -144,9 +152,7 @@ export class DeliveryQueueService implements OnModuleDestroy {
       // The add cannot be cancelled and may still land: the caller is told it failed (the delivery is
       // marked failed), so a job that lands late is withdrawn, best effort, and never delivers behind it
       void adding.then(job => job.remove()).catch(() => undefined)
-      throw new Error('The delivery queue (Redis) did not confirm the job in time', {
-        cause: error
-      })
+      throw new QueueUnconfirmedError({ cause: error })
     }
   }
 

@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
-import { type IncomingHttpHeaders, type Server, createServer } from 'node:http'
+import { type IncomingHttpHeaders, type Server, type ServerResponse, createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 
 // The reference receiver of docs/webhooks.md (TDD §6.9): what a consumer of the gateway has to do,
@@ -135,6 +135,11 @@ export class WebhookReceiver {
   // What was handed over, in order
   readonly handled: ReceivedEvent[] = []
   readonly rejected: RejectedRequest[] = []
+  // The delivery id of every request answered 2xx, repeats included: what the gateway was told it
+  // delivered. `handled` drops repeats, so only this shows a delivery sent again after a 200.
+  readonly acknowledged: string[] = []
+  // The most requests held open at once (see `hang`)
+  peakHung = 0
   secret: string
   private readonly consumer: OrderedConsumer
   private readonly toleranceSeconds: number
@@ -142,6 +147,11 @@ export class WebhookReceiver {
   private readonly now: () => number
   private server: Server | undefined
   private failures: number[] = []
+  private failingWith: number | undefined
+  private hanging = false
+  // The requests that were verified and are held open (a receiver that does not answer)
+  private held: ServerResponse[] = []
+  private waiters: { count: number; resolve: () => void }[] = []
   address = ''
 
   constructor(options: WebhookReceiverOptions) {
@@ -157,6 +167,35 @@ export class WebhookReceiver {
     this.failures.push(...statuses)
   }
 
+  // Every request after verification answers this status until `failAll(undefined)`: a consumer that is
+  // down for a while, as in a storm of 500s
+  failAll(status: number | undefined): void {
+    this.failingWith = status
+  }
+
+  // While on, a verified request is held open and never answered, as a tarpit does: the gateway gives
+  // up on its own timeout. Turning it off answers the ones held with 504.
+  hang(on: boolean): void {
+    this.hanging = on
+    if (on) return
+    for (const response of this.held.splice(0)) {
+      if (response.destroyed || response.writableEnded) continue
+      response.statusCode = 504
+      response.end()
+    }
+  }
+
+  // Resolves when `count` verified requests are held open at once
+  whenHeld(count: number): Promise<void> {
+    if (this.hung >= count) return Promise.resolve()
+    return new Promise(resolve => this.waiters.push({ count, resolve }))
+  }
+
+  // How many verified requests are held open right now
+  get hung(): number {
+    return this.held.filter(response => !response.destroyed && !response.writableEnded).length
+  }
+
   pending(sessionId: string): number[] {
     return this.consumer.pending(sessionId)
   }
@@ -167,6 +206,16 @@ export class WebhookReceiver {
       request.on('data', (chunk: Buffer) => chunks.push(chunk))
       request.on('end', () => {
         const status = this.receive(request.headers, Buffer.concat(chunks).toString('utf8'))
+        if (status === 'hang') {
+          this.held.push(response)
+          this.peakHung = Math.max(this.peakHung, this.hung)
+          this.waiters = this.waiters.filter(waiter => {
+            if (this.hung < waiter.count) return true
+            waiter.resolve()
+            return false
+          })
+          return
+        }
         response.statusCode = status
         response.end()
       })
@@ -181,12 +230,13 @@ export class WebhookReceiver {
     const server = this.server
     this.server = undefined
     if (server === undefined) return
+    this.held = []
     server.closeAllConnections()
     await new Promise<void>(resolve => server.close(() => resolve()))
   }
 
   // The status the receiver answers for one request
-  private receive(headers: IncomingHttpHeaders, body: string): number {
+  private receive(headers: IncomingHttpHeaders, body: string): number | 'hang' {
     this.requests.push({ headers, body })
     const verified = verifySignature(this.secret, headers, body, {
       toleranceSeconds: this.toleranceSeconds,
@@ -196,12 +246,14 @@ export class WebhookReceiver {
       this.rejected.push({ reason: verified.reason, headers })
       return 401
     }
-    const failure = this.failures.shift()
+    if (this.hanging) return 'hang'
+    const failure = this.failures.shift() ?? this.failingWith
     if (failure !== undefined) return failure
     const received = this.parse(headers, body)
     if (received === undefined) return 400
     // A repeat is acknowledged again: answering an error would only make the gateway send it once more
     this.handled.push(...this.consumer.accept(received))
+    this.acknowledged.push(received.deliveryId)
     return 200
   }
 
