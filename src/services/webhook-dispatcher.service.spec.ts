@@ -107,6 +107,42 @@ describe('WebhookDispatcherService', () => {
     expect(ctx.enqueue).toHaveBeenCalledTimes(1)
   })
 
+  it('drain also waits for a dispatch that starts while it waits', async () => {
+    const ctx = setup()
+    const finish: ((webhooks: ReturnType<typeof webhook>[]) => void)[] = []
+    ctx.forEvent.mockImplementation(() => new Promise(resolve => finish.push(resolve)))
+    ctx.bus.publish(event('session_status', { status: 'ready' }))
+
+    let drained = false
+    const draining = ctx.service.drain().then(() => {
+      drained = true
+    })
+    ctx.bus.publish(event('session_status', { status: 'ready' }, 4))
+    finish[0]?.([webhook('w1')])
+    await new Promise(resolve => setImmediate(resolve))
+    expect(drained).toBe(false)
+
+    finish[1]?.([webhook('w1')])
+    await draining
+    expect(ctx.enqueue).toHaveBeenCalledTimes(2)
+  })
+
+  it('drain gives up on a dispatch that does not end', async () => {
+    jest.useFakeTimers()
+    try {
+      const ctx = setup()
+      ctx.forEvent.mockReturnValue(new Promise(() => undefined))
+      ctx.bus.publish(event('session_status', { status: 'ready' }))
+
+      const draining = ctx.service.drain()
+      await jest.advanceTimersByTimeAsync(5000)
+
+      await expect(draining).resolves.toBeUndefined()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it('drain waits for the dispatches of the events the bus delivered', async () => {
     const ctx = setup()
     let finish: (webhooks: ReturnType<typeof webhook>[]) => void = () => undefined

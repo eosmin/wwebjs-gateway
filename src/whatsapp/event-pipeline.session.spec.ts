@@ -1217,6 +1217,21 @@ describe('SessionEventPipeline', () => {
       expect(env.messages.rows.get('c')?.emittedAt).not.toBeNull()
     })
 
+    it('publishes no incoming message once halted: it stays stored for the next start', async () => {
+      const env = environment()
+      const pipeline = open(env)
+      env.client.emit(message(incoming('held', 10)))
+      await advance(0)
+
+      pipeline.halt()
+      env.client.emit(message(incoming('after', 0)))
+      await advance(OPTIONS.order.maxHoldMs * 2)
+
+      expect(env.published.filter(envelope => envelope.event === 'message')).toEqual([])
+      expect(env.messages.rows.get('held')?.emittedAt).toBeNull()
+      expect(env.messages.rows.get('after')?.emittedAt).toBeNull()
+    })
+
     it('leaves nothing for close to drop, and a closed pipeline flushes nothing', async () => {
       const env = environment()
       const pipeline = open(env)

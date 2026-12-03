@@ -7,7 +7,7 @@ import { setupDocs } from './api/openapi.js'
 import { APP_CONFIG } from './config/config.module.js'
 import type { AppConfig } from './config/env.schema.js'
 import { applyServerTimeouts, setupHttp } from './infra/http/http-setup.js'
-import { armHardExit } from './infra/process/hard-exit.js'
+import { STOP_SIGNALS, armHardExit } from './infra/process/hard-exit.js'
 import { GatewayIoAdapter } from './realtime/socket-io.adapter.js'
 import { DeliveryQueueService } from './services/delivery-queue.service.js'
 import { ReadinessService } from './services/readiness.service.js'
@@ -15,12 +15,10 @@ import { SendQueueService } from './services/send-queue.service.js'
 import { WebhookDispatcherService } from './services/webhook-dispatcher.service.js'
 import { EventPipelineService } from './whatsapp/event-pipeline.service.js'
 
-const STOP_SIGNALS: readonly NodeJS.Signals[] = ['SIGTERM', 'SIGINT']
-
-// The graceful shutdown. `/ready` turns 503 first. What the order buffers hold goes out first, and the dispatcher stores and
-// queues its deliveries, because Nest stops the consumers of the event bus (webhooks, sockets) in
-// `onModuleDestroy`, before the first `beforeApplicationShutdown`: a message published later reaches
-// nobody. Then `app.close()` runs the hooks (send queue drain, sessions destroyed without logout,
+// The graceful shutdown. `/ready` turns 503 first. Then everything that still publishes runs while
+// the consumers of the event bus (webhooks, sockets) listen, because Nest stops them in
+// `onModuleDestroy`: what the order buffers hold, the sends in flight, and the deliveries the
+// dispatcher is storing. Then `app.close()` runs the hooks (sessions destroyed without logout,
 // Postgres and Redis closed). process.exit after the hooks instead of re-sending the signal to
 // itself: the re-sent signal left the process alive until the hard exit when Redis was down
 // (measured: 30 s).
@@ -33,6 +31,7 @@ function shutDownOnSignal(app: NestFastifyApplication): void {
       try {
         app.get(ReadinessService).beginShutdown()
         await app.get(EventPipelineService).flushAll()
+        await app.get(SendQueueService).drain()
         await app.get(WebhookDispatcherService).drain()
         await app.close()
         process.exit(0)

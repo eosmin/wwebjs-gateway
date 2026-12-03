@@ -110,6 +110,9 @@ describe('crash while an order buffer holds messages (chaos)', () => {
     const third = await boot({ INBOUND_ORDER_WINDOW_MS: '200', INBOUND_ORDER_MAX_HOLD_MS: '1000' })
     await third.emitWhenPresent(sessionId, { event: 'ready', data: {} })
     expect(await third.unemitted(sessionId)).toEqual([])
-    expect(third.messageIds(sessionId)).toEqual([])
+    // A late message of the same chat goes out after whatever `ready` fed back: only it did
+    await third.emitWhenPresent(sessionId, late('sentinel', 5))
+    await third.untilPublished(1, sessionId)
+    expect(third.messageIds(sessionId)).toEqual(['sentinel'])
   }, 240_000)
 })

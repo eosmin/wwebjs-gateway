@@ -1,4 +1,6 @@
-import { PEER } from '../helpers/chaos-app.js'
+import { type Socket, io } from 'socket.io-client'
+
+import { ADMIN, PEER } from '../helpers/chaos-app.js'
 import { GatewayProcess } from '../helpers/chaos-process.js'
 import {
   type ChaosContainer,
@@ -37,6 +39,7 @@ describe('graceful shutdown (chaos)', () => {
   let redis: ChaosContainer
   const processes: GatewayProcess[] = []
   const receivers: WebhookReceiver[] = []
+  const sockets: Socket[] = []
 
   const boot = async (extraEnv: Record<string, string> = {}): Promise<GatewayProcess> => {
     const gateway = await GatewayProcess.start(
@@ -72,6 +75,7 @@ describe('graceful shutdown (chaos)', () => {
   }, 180_000)
 
   afterAll(async () => {
+    for (const socket of sockets) socket.close()
     await Promise.all(processes.map(gateway => gateway.dispose()))
     await Promise.all(receivers.map(receiver => receiver.stop()))
     await removeChaosContainers()
@@ -128,6 +132,16 @@ describe('graceful shutdown (chaos)', () => {
     const sessionId = await gateway.openSession()
     const receiver = await subscribe(gateway, sessionId, 'message_sent')
     await gateway.emitWhenPresent(sessionId, { event: 'ready', data: {} })
+    // A socket consumer too: it must get the result of the drained send before the exit
+    const socket = io(`http://127.0.0.1:${gateway.port}`, {
+      auth: { apiKey: ADMIN['x-api-key'] },
+      transports: ['websocket'],
+      reconnection: false
+    })
+    sockets.push(socket)
+    const pushed: string[] = []
+    socket.on('wa:event', (envelope: { event: string }) => pushed.push(envelope.event))
+    await socket.timeout(5000).emitWithAck('subscribe', { sessionId })
     await gateway.command({ cmd: 'hold-sends', sessionId })
     // Not waited for by the caller: the result of this send reaches the consumers only as an event
     const accepted = await gateway.request(
@@ -158,6 +172,7 @@ describe('graceful shutdown (chaos)', () => {
 
     expect(exit.code).toBe(0)
     expect(exit.tookMs).toBeLessThan(HARD_EXIT_MS)
+    expect(pushed).toContain('message_sent')
     // The result of the drained send reaches the webhook: before the exit, or from the delivery
     // queue when the next process starts
     await boot({ WEBHOOK_PRIVATE_HOST_ALLOWLIST: '127.0.0.1' })

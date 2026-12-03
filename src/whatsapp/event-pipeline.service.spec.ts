@@ -130,6 +130,18 @@ describe('EventPipelineService', () => {
       expect(published).toMatchObject([{ event: 'message', sessionId: SESSION, seq: 1 }])
     })
 
+    it('publishes no incoming message once it flushed', async () => {
+      const { service, published } = build()
+      const client = new FakeWhatsAppClient(SESSION)
+      await service.open(SESSION, client, { orderingEnabled: true })
+      await service.flushAll()
+
+      client.emit({ event: 'message', data: buildMessageDto({ id: 'late', fromMe: false }) })
+      await flush()
+
+      expect(published).toEqual([])
+    })
+
     it('gives up after its bound, logs the error kind and rejects nothing', async () => {
       const { service, published, messages } = build()
       // The store never answers, so the intake never finishes and the flush cannot either

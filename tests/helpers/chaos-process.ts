@@ -173,17 +173,22 @@ export class GatewayProcess {
   }
 
   untilListening(): Promise<void> {
+    return this.untilSeen('listening')
+  }
+
+  // Rejects, with what the process wrote, when it exits before the message arrives
+  untilSeen(type: 'listening' | 'send-started'): Promise<void> {
     return Promise.race([
-      this.untilSeen('listening'),
+      this.received(type),
       this.exited.then(exit => {
         throw new Error(
-          `the gateway process exited (${String(exit.code ?? exit.signal)}) before it listened:\n${this.output}`
+          `the gateway process exited (${String(exit.code ?? exit.signal)}) before "${type}":\n${this.output}`
         )
       })
     ])
   }
 
-  untilSeen(type: 'listening' | 'send-started'): Promise<void> {
+  private received(type: string): Promise<void> {
     if (this.seen.has(type)) return Promise.resolve()
     return new Promise(resolve => {
       this.waiting.set(type, [...(this.waiting.get(type) ?? []), resolve])

@@ -183,6 +183,8 @@ export class EventPipelineService implements OnApplicationShutdown {
         } catch (error) {
           const kind = error instanceof Error ? error.name : typeof error
           this.logger.error(`Flushing the order buffers failed (session ${sessionId}): ${kind}`)
+        } finally {
+          pipeline.halt()
         }
       })
     )

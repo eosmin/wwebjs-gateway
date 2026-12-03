@@ -121,6 +121,7 @@ export class SessionEventPipeline {
   private stopListening: (() => void) | undefined
   private stopListeningSkipped: (() => void) | undefined
   private closed = false
+  private halted = false
 
   constructor(
     private readonly options: SessionPipelineOptions,
@@ -156,6 +157,15 @@ export class SessionEventPipeline {
     await this.intake
     await this.buffer?.drain()
     await Promise.allSettled([...this.publishing])
+  }
+
+  // The shutdown is about to stop the consumers: from here on an incoming message is stored and not
+  // published, so it keeps `emittedAt` null and the next `ready` feeds it back
+  halt(): void {
+    this.halted = true
+    this.buffer?.close()
+    for (const timer of this.replays.values()) clearTimeout(timer)
+    this.replays.clear()
   }
 
   // Stops listening and drops what the buffer holds (it stays stored, unpublished, for the next
@@ -331,6 +341,7 @@ export class SessionEventPipeline {
   }
 
   private publishNow(event: ClientEvent): void {
+    if (this.halted && isMessageEvent(event) && !event.data.fromMe) return
     const messageId = isMessageEvent(event) ? event.data.id : undefined
     if (messageId !== undefined) this.inFlight.add(messageId)
     const flow = this.deps.sequencer
@@ -373,11 +384,11 @@ export class SessionEventPipeline {
     const published: MessageDto[] = []
     let failed = false
     await this.deps.sequencer.run(this.options.sessionId, async emit => {
-      if (this.closed) return
+      if (this.closed || this.halted) return
       try {
         for (const { message, followers } of batch.items) {
           // A pipeline that closed halfway leaves the rest stored, for the next start
-          if (this.closed) return
+          if (this.closed || this.halted) return
           await emit(this.heldAs.get(message.id) ?? 'message', message)
           published.push(message)
           this.countHeld(message)
