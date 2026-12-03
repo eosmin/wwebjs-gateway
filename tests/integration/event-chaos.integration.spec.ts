@@ -1,7 +1,5 @@
-import { RedisService } from '../../src/infra/redis/redis.service.js'
 import type { MessageDto } from '../../src/types/dto.js'
 import type { EventEnvelope } from '../../src/types/events.js'
-import { EventBusService } from '../../src/whatsapp/event-bus.service.js'
 import { type ChaosGateway, bootGateway } from '../helpers/chaos-app.js'
 import {
   type ChaosContainer,
@@ -73,12 +71,15 @@ describe('inbound event stream across reconnects and bursts (chaos)', () => {
       { DATABASE_URL: postgres.url, REDIS_URL: redis.url },
       {
         // A window wide enough for the Postgres and Redis round trips between the messages of a burst:
-        // one that outlasts it would split the burst in two buffers on a loaded runner
+        // one that outlasts it would split the burst in two buffers on a loaded runner. The max hold
+        // runs from the first message, so it covers the intake of a whole burst, one message at a time
         INBOUND_ORDER_WINDOW_MS: '1500',
-        INBOUND_ORDER_MAX_HOLD_MS: '6000',
+        INBOUND_ORDER_MAX_HOLD_MS: '20000',
         RECONCILE_ON_READY: 'false'
       }
     )
+    // Imported after the boot: they reach the configuration module, which reads the environment once
+    const { EventBusService } = await import('../../src/whatsapp/event-bus.service.js')
     running()
       .app.get(EventBusService)
       .subscribe('*', envelope => {
@@ -118,11 +119,18 @@ describe('inbound event stream across reconnects and bursts (chaos)', () => {
   }, 60_000)
 
   it('drops, by the Redis claim, a late message that comes again while held and after it went out', async () => {
-    const { client } = running()
+    const { client, app, sessionId } = running()
     client().emit({ event: 'message', data: incoming('held', 30) })
     // The copy reaches the pipeline while the first one still waits in the buffer
     client().emit({ event: 'message', data: incoming('held', 30) })
     await eventually(() => messageIds().includes('held'), { what: 'the held message to go out' })
+
+    // Without its stored row, only the claim in Redis is left to stop the next copy
+    const { PrismaService } = await import('../../src/database/prisma.service.js')
+    const removed = await app
+      .get(PrismaService)
+      .storedMessage.deleteMany({ where: { sessionId, id: 'held' } })
+    expect(removed.count).toBe(1)
 
     await reconnect()
     client().emit({ event: 'message', data: incoming('held', 30) })
@@ -137,12 +145,14 @@ describe('inbound event stream across reconnects and bursts (chaos)', () => {
     client().emit({ event: 'message', data: incoming('forgotten', 0) })
     await eventually(() => messageIds().includes('forgotten'), { what: 'the first delivery' })
 
+    const { RedisService } = await import('../../src/infra/redis/redis.service.js')
     const { client: redisClient } = app.get(RedisService)
-    await redisClient.del(`dedupe:${sessionId}:message:forgotten`)
+    // The key must have been there, or this case would prove nothing about the stored row
+    expect(await redisClient.del(`dedupe:${sessionId}:message:forgotten`)).toBe(1)
     await reconnect()
     client().emit({ event: 'message', data: incoming('forgotten', 0) })
-    client().emit({ event: 'message', data: incoming('marker', 0) })
-    await eventually(() => messageIds().includes('marker'), { what: 'the marker' })
+    client().emit({ event: 'message', data: incoming('second-marker', 0) })
+    await eventually(() => messageIds().includes('second-marker'), { what: 'the marker' })
 
     expect(messageIds().filter(id => id === 'forgotten')).toHaveLength(1)
   }, 60_000)
@@ -153,13 +163,16 @@ describe('inbound event stream across reconnects and bursts (chaos)', () => {
     client().emit({ event: 'message', data: message })
     await eventually(() => messageIds().includes('acked'))
 
-    await reconnect()
     const ack = (value: number): void =>
       client().emit({
         event: 'message_ack',
         data: { message: { ...message, ack: value }, ack: value }
       })
     ack(2)
+    await eventually(() => idsOf('message_ack') === 1, { what: 'the ack 2' })
+
+    await reconnect()
+    // WhatsApp Web hands the ack again, then a new one
     ack(2)
     ack(3)
     await eventually(() => stream.some(e => e.event === 'message_ack' && e.data.ack === 3), {
@@ -199,7 +212,10 @@ describe('inbound event stream across reconnects and bursts (chaos)', () => {
       client().emit({ event: 'message', data: message('t1') })
       client().emit({ event: 'message', data: message('t3') })
       client().emit({ event: 'message', data: message('t2') })
-      await eventually(() => messageIds().length === 3, { what: 'the burst' })
+      // The batch too: one published after this case ended would be counted by the next one
+      await eventually(() => messageIds().length === 3 && idsOf('message_batch') === 1, {
+        what: 'the burst and its batch'
+      })
     } finally {
       client().unscript('fetchMessages')
     }
