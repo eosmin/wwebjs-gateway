@@ -50,7 +50,7 @@ describe('the client crashes during a send (chaos)', () => {
   })
 
   const dispatchesOf = (body: string): number =>
-    gateway
+    running()
       .client()
       .callsOf('sendMessage')
       .filter(call => JSON.stringify(call.args).includes(body)).length
