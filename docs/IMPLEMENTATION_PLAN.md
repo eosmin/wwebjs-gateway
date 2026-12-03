@@ -367,9 +367,9 @@ Found in the security reviews of steps 1.4 and 1.5 and deliberately left for the
 | 10.5 | done | `test/10-5-client-crash-during-send` | 2026-12-03 |
 | 10.6 | done | `test/10-6-duplicates-ordering` | 2026-12-03 |
 | 10.7 | done | `test/10-6-duplicates-ordering` | 2026-12-03 |
-| 10.8 | done | `test/10-8-shutdown-boot` | 2026-12-03 |
-| 10.9 | done | `test/10-8-shutdown-boot` | 2026-12-03 |
-| 10.10 | done | `test/10-8-shutdown-boot` | 2026-12-03 |
+| 10.8 | done | `test/10-8-shutdown-boot-v2` | 2026-12-03 |
+| 10.9 | done | `test/10-8-shutdown-boot-v2` | 2026-12-03 |
+| 10.10 | done | `test/10-8-shutdown-boot-v2` | 2026-12-03 |
 | 11.1 | todo | - | - |
 | 11.2 | todo | - | - |
 | 11.3 | todo | - | - |
