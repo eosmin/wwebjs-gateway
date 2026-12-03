@@ -1,6 +1,7 @@
 // The gateway as its own process, for the resilience suites that need a real signal or a real crash:
 // the same application and the same `serve` as `main.ts`, with the fake client in place of Chromium.
-// The parent (`chaos-process.ts`) drives it over IPC. Run with `tsx`; the environment is the parent's.
+// The parent (`chaos-process.ts`) drives it over IPC. Compiled with `tsc` before it is forked
+// (`tsconfig.chaos.json`); the environment is the parent's.
 import type { NestFastifyApplication } from '@nestjs/platform-fastify'
 import { Test } from '@nestjs/testing'
 
@@ -43,10 +44,12 @@ async function main(): Promise<void> {
       void (async () => {
         let value: unknown
         if (command.cmd === 'emit') {
-          // false while the session has no client yet (a restore that has not reached it)
+          // false while no client of the session listens yet: the session manager builds the client,
+          // opens the pipeline, subscribes and only then calls `initialize`. An event emitted before
+          // that is lost.
           const client = factory.clientFor(command.sessionId)
-          client?.emit(command.event as never)
-          value = client !== undefined
+          value = client !== undefined && client.callsOf('initialize').length > 0
+          if (value === true) client?.emit(command.event as never)
         } else if (command.cmd === 'unemitted') {
           value = (await messages.listUnemitted(command.sessionId)).map(row => row.id)
         } else if (command.cmd === 'hold-sends') {

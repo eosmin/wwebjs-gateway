@@ -1,4 +1,4 @@
-import { type ChildProcess, fork } from 'node:child_process'
+import { type ChildProcess, execFileSync, fork } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:net'
 import { env as shellEnv } from 'node:process'
@@ -46,7 +46,16 @@ export interface Exit {
   tookMs: number | undefined
 }
 
-const ENTRY = 'tests/helpers/chaos-gateway-process.ts'
+const ENTRY = 'node_modules/.cache/chaos-gateway/tests/helpers/chaos-gateway-process.js'
+
+let compiled = false
+
+// Once per spec file (incremental, so the next ones cost little)
+function compileGateway(): void {
+  if (compiled) return
+  execFileSync('node_modules/.bin/tsc', ['-p', 'tsconfig.chaos.json'], { stdio: 'pipe' })
+  compiled = true
+}
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -109,9 +118,11 @@ export class GatewayProcess {
     urls: ChaosEnv,
     extraEnv: Record<string, string> = {}
   ): Promise<GatewayProcess> {
+    compileGateway()
     const port = await freePort()
     const child = fork(ENTRY, [], {
-      execArgv: ['--import', 'tsx'],
+      // Not the flags of the Jest worker that forks it
+      execArgv: [],
       silent: true,
       env: {
         ...shellEnv,

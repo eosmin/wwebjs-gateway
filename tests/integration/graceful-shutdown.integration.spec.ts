@@ -1,3 +1,4 @@
+import { PEER } from '../helpers/chaos-app.js'
 import { GatewayProcess } from '../helpers/chaos-process.js'
 import {
   type ChaosContainer,
@@ -49,7 +50,8 @@ describe('graceful shutdown (chaos)', () => {
   // A real consumer of the gateway: the bus is not enough to prove a delivery reaches a webhook
   const subscribe = async (
     gateway: GatewayProcess,
-    sessionId: string
+    sessionId: string,
+    event: 'message' | 'message_sent' = 'message'
   ): Promise<WebhookReceiver> => {
     const receiver = new WebhookReceiver({ secret: 'pending', ordered: false })
     receivers.push(receiver)
@@ -57,7 +59,7 @@ describe('graceful shutdown (chaos)', () => {
     const created = await gateway.request('POST', '/v1/webhooks', {
       url: `${address}/hook`,
       sessionId,
-      events: ['message']
+      events: [event]
     })
     expect(created.status).toBe(201)
     receiver.secret = (created.body as { secret: string }).secret
@@ -122,12 +124,22 @@ describe('graceful shutdown (chaos)', () => {
   }, 240_000)
 
   it('turns /ready false and waits for the send in flight before it exits', async () => {
-    const gateway = await boot()
+    const gateway = await boot({ WEBHOOK_PRIVATE_HOST_ALLOWLIST: '127.0.0.1' })
     const sessionId = await gateway.openSession()
+    const receiver = await subscribe(gateway, sessionId, 'message_sent')
     await gateway.emitWhenPresent(sessionId, { event: 'ready', data: {} })
     await gateway.command({ cmd: 'hold-sends', sessionId })
-    // The request may answer when the send ends or at once: it is not awaited
-    const sending = gateway.send(sessionId, 'in flight', 'drain-key').catch(() => undefined)
+    // Not waited for by the caller: the result of this send reaches the consumers only as an event
+    const accepted = await gateway.request(
+      'POST',
+      `/v1/sessions/${sessionId}/messages?wait=false`,
+      {
+        to: PEER,
+        type: 'text',
+        body: 'in flight'
+      }
+    )
+    expect(accepted.status).toBe(202)
     await gateway.untilSeen('send-started')
 
     const exiting = gateway.terminate()
@@ -143,12 +155,15 @@ describe('graceful shutdown (chaos)', () => {
 
     await gateway.command({ cmd: 'release-sends' })
     const exit = await exiting
-    await sending
 
     expect(exit.code).toBe(0)
     expect(exit.tookMs).toBeLessThan(HARD_EXIT_MS)
-    expect(
-      gateway.events.some(event => event.sessionId === sessionId && event.event === 'message_sent')
-    ).toBe(true)
+    // The result of the drained send reaches the webhook: before the exit, or from the delivery
+    // queue when the next process starts
+    await boot({ WEBHOOK_PRIVATE_HOST_ALLOWLIST: '127.0.0.1' })
+    await eventually(() => receiver.handled.some(received => received.event === 'message_sent'), {
+      what: 'the webhook to receive message_sent',
+      timeoutMs: 60_000
+    })
   }, 240_000)
 })
