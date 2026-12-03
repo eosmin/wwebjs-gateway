@@ -56,6 +56,20 @@ describe('ReadinessService', () => {
     expect(JSON.stringify(result)).not.toContain('must not reach the result')
   })
 
+  it('answers shutting_down at once after beginShutdown, without probing anything', async () => {
+    service.beginShutdown()
+    queryRaw.mockClear()
+    ping.mockClear()
+
+    const result = await service.readiness()
+
+    expect(result.status).toBe('shutting_down')
+    expect(queryRaw).not.toHaveBeenCalled()
+    expect(ping).not.toHaveBeenCalled()
+    // Liveness stays up: the process is not dead, it is stopping
+    expect((await service.liveness()).status).toBe('ok')
+  })
+
   it('names the folder of the saved logins when it is gone, and shows no path', async () => {
     await rm(dataPath, { recursive: true, force: true })
 

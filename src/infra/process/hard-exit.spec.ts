@@ -34,7 +34,7 @@ describe('armHardExit', () => {
     expect(exit).not.toHaveBeenCalled()
   })
 
-  it.each(['SIGTERM', 'SIGINT'])(
+  it.each(['SIGTERM', 'SIGINT', 'SIGHUP', 'SIGQUIT', 'SIGUSR2'])(
     'exits non-zero when the shutdown after %s takes too long',
     signal => {
       armHardExit()

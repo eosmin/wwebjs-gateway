@@ -73,9 +73,11 @@ function build(env: Record<string, string> = {}): Built {
 
 const flush = (): Promise<void> => jest.advanceTimersByTimeAsync(0)
 
+let errorLog: jest.SpyInstance
+
 beforeEach(() => {
   jest.useFakeTimers({ now: NOW })
-  jest.spyOn(Logger.prototype, 'error').mockImplementation()
+  errorLog = jest.spyOn(Logger.prototype, 'error').mockImplementation()
 })
 
 afterEach(() => {
@@ -104,6 +106,60 @@ describe('EventPipelineService', () => {
     expect(redis.set).toHaveBeenCalledWith(`dedupe:${SESSION}:message:a`, '1', 'EX', 600, 'NX')
     expect(redis.incr).toHaveBeenCalledWith(`seq:${SESSION}`)
     expect(messages.upsert).toHaveBeenCalledTimes(1)
+  })
+
+  describe('flushAll', () => {
+    const heldMessage = (): ReturnType<typeof buildMessageDto> =>
+      buildMessageDto({
+        id: 'held',
+        fromMe: false,
+        sentAt: new Date(NOW.getTime() - 30_000).toISOString(),
+        receivedAt: NOW.toISOString()
+      })
+
+    it('publishes what the order buffer holds without waiting for its window', async () => {
+      const { service, published } = build()
+      const client = new FakeWhatsAppClient(SESSION)
+      await service.open(SESSION, client, { orderingEnabled: true })
+      client.emit({ event: 'message', data: heldMessage() })
+      await flush()
+      expect(published).toEqual([])
+
+      await service.flushAll()
+
+      expect(published).toMatchObject([{ event: 'message', sessionId: SESSION, seq: 1 }])
+    })
+
+    it('publishes no incoming message once it flushed', async () => {
+      const { service, published } = build()
+      const client = new FakeWhatsAppClient(SESSION)
+      await service.open(SESSION, client, { orderingEnabled: true })
+      await service.flushAll()
+
+      client.emit({ event: 'message', data: buildMessageDto({ id: 'late', fromMe: false }) })
+      await flush()
+
+      expect(published).toEqual([])
+    })
+
+    it('gives up after its bound, logs the error kind and rejects nothing', async () => {
+      const { service, published, messages } = build()
+      // The store never answers, so the intake never finishes and the flush cannot either
+      messages.upsert.mockReturnValue(new Promise(() => undefined))
+      const client = new FakeWhatsAppClient(SESSION)
+      await service.open(SESSION, client, { orderingEnabled: true })
+      client.emit({ event: 'message', data: heldMessage() })
+      await flush()
+
+      const done = service.flushAll()
+      await jest.advanceTimersByTimeAsync(5000)
+
+      await expect(done).resolves.toBeUndefined()
+      expect(published).toEqual([])
+      expect(errorLog).toHaveBeenCalledWith(
+        expect.stringContaining(`Flushing the order buffers failed (session ${SESSION})`)
+      )
+    })
   })
 
   it('treats a key Redis already has as a repeat', async () => {
