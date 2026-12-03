@@ -110,6 +110,7 @@ Every environment variable the gateway reads. `.env.example` declares the same s
 | `WEBHOOK_MAX_ATTEMPTS` | integer, 1 or more | no | `10` | Delivery attempts per webhook event |
 | `WEBHOOK_BACKOFF_MS` | integer, 1 or more | no | `5000` | Milliseconds before the first webhook retry; later retries back off exponentially |
 | `WEBHOOK_WORKER_CONCURRENCY` | integer, 1 or more | no | `10` | Webhook deliveries in parallel |
+| `WEBHOOK_MAX_CONCURRENT_PER_WEBHOOK` | integer, 1 or more | no | `4` | Deliveries of one webhook in flight at once; the next waits a moment in the queue. Keeps a receiver that never answers from taking every slot of WEBHOOK_WORKER_CONCURRENCY. Set it below that value, or it limits nothing |
 | `WEBHOOK_INLINE_MEDIA_MAX_BYTES` | integer, 0 or more | no | `5242880` | Largest media in bytes a webhook carries inline; larger media goes by URL |
 | `WEBHOOK_PRIVATE_HOST_ALLOWLIST` | string | no |  | Comma-separated hosts exempt from the private-address check of webhook URLs; a range that covers every address (0.0.0.0/0, ::/0) is refused in production |
 | `ALLOW_PRIVATE_WEBHOOK_TARGETS` | `true`, `false` | no | `false` | Allow webhook URLs that resolve to private addresses; development only, refused in production |
