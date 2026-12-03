@@ -12,7 +12,11 @@ import type {
 } from '../database/repositories/deliveries.repository.js'
 import type { SessionsRepository } from '../database/repositories/sessions.repository.js'
 
-import type { DeliveryJobData, DeliveryQueueService } from './delivery-queue.service.js'
+import {
+  type DeliveryJobData,
+  type DeliveryQueueService,
+  QueueUnconfirmedError
+} from './delivery-queue.service.js'
 import {
   RETRY_FAILED_LIMIT,
   WebhookDeliveriesService,
@@ -412,6 +416,49 @@ describe('WebhookDeliveriesService.retry', () => {
 })
 
 describe('WebhookDeliveriesService.retryFailed', () => {
+  it('reports what it queued when the queue fails halfway, instead of "nothing was queued"', async () => {
+    const { service, queue, seed } = setup()
+    seed(delivery(1), delivery(2), delivery(3))
+    queue.enqueue.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('redis down'))
+
+    expect(await service.retryFailed(WEBHOOK_ID)).toEqual({ retried: 1, more: true })
+    expect(queue.enqueue).toHaveBeenCalledTimes(2)
+  })
+
+  it('answers 503 when the queue fails before anything was queued', async () => {
+    const { service, queue, seed } = setup()
+    seed(delivery(1), delivery(2))
+    queue.enqueue.mockRejectedValueOnce(new Error('redis down'))
+
+    await expect(service.retryFailed(WEBHOOK_ID)).rejects.toMatchObject({
+      code: 'QUEUE_UNAVAILABLE',
+      details: { queued: false }
+    })
+  })
+
+  it('says it does not know whether the job was queued when the add was not confirmed', async () => {
+    const { service, queue, seed } = setup()
+    seed(delivery(1))
+    queue.enqueue.mockRejectedValueOnce(new QueueUnconfirmedError())
+
+    await expect(service.retryFailed(WEBHOOK_ID)).rejects.toMatchObject({
+      code: 'QUEUE_UNAVAILABLE',
+      nothingQueued: false,
+      details: { queued: 'unknown' }
+    })
+  })
+
+  it('does not claim a dead letter when the row could not be marked failed', async () => {
+    const { service, deliveries, queue, seed } = setup()
+    seed(delivery(1))
+    queue.enqueue.mockRejectedValueOnce(new Error('redis down'))
+    deliveries.failUnqueued.mockRejectedValueOnce(new Error('database down'))
+
+    await expect(service.retryFailed(WEBHOOK_ID)).rejects.toMatchObject({
+      message: expect.stringContaining('stays pending') as string
+    })
+  })
+
   it('queues every dead letter of the webhook and only those', async () => {
     const { service, queue, seed } = setup()
     seed(

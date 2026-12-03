@@ -23,7 +23,11 @@ import type {
   TestWebhookBodyDto
 } from '../types/webhooks.dto.js'
 
-import { DeliveryEnvelope, DeliveryQueueService } from './delivery-queue.service.js'
+import {
+  DeliveryEnvelope,
+  DeliveryQueueService,
+  QueueUnconfirmedError
+} from './delivery-queue.service.js'
 import { REDACTED_EVENTS } from './webhook-payload.js'
 
 // Dead letters one retry-failed call puts back: a receiver that was down for a day can leave
@@ -223,7 +227,14 @@ export class WebhookDeliveriesService {
           this.logger.warn(`Delivery ${delivery.id} has an unreadable payload and was not retried`)
           continue
         }
-        if ((await this.requeue(delivery)) !== null) retried += 1
+        try {
+          if ((await this.requeue(delivery)) !== null) retried += 1
+        } catch (error: unknown) {
+          // An error would deny what this call already queued: report it, and the next call
+          // takes the rest (or answers 503 if the queue is still away)
+          if (error instanceof ServiceBusyError && retried > 0) return { retried, more: true }
+          throw error
+        }
       }
       before = { createdAt: last.createdAt, id: last.id }
     }
@@ -277,17 +288,26 @@ export class WebhookDeliveriesService {
       // What the caller reads is fixed, whatever else fails: the cause is the address of Redis or a
       // stack, and the log has the kind of it
       this.logger.error(`Delivery ${row.id} could not be queued: ${errorKind(error)}`)
+      let deadLettered = false
       try {
         await this.deliveries.failUnqueued(row.id, NOT_QUEUED)
+        deadLettered = true
       } catch (failure: unknown) {
         this.logger.error(`Delivery ${row.id} could not be marked failed: ${errorKind(failure)}`)
       }
+      const unconfirmed = error instanceof QueueUnconfirmedError
+      const what = unconfirmed
+        ? 'The delivery queue (Redis) did not confirm the delivery in time, so it may or may not be sent.'
+        : 'The delivery queue (Redis) is not reachable, so the delivery was not queued.'
+      const where = deadLettered
+        ? 'It is stored as a dead letter, and `retry` can send it once Redis is back'
+        : 'It could not be marked failed, so it stays pending until the sweep of stale deliveries closes it'
       throw new ServiceBusyError(
         'QUEUE_UNAVAILABLE',
         Math.max(1, Math.ceil(this.config.SEND_ENQUEUE_TIMEOUT_MS / 1000)),
-        true,
-        'The delivery queue (Redis) is not reachable, so the delivery was not queued. It is stored as a dead letter, and `retry` sends it once Redis is back',
-        { queued: false }
+        !unconfirmed,
+        `${what} ${where}`,
+        { queued: unconfirmed ? 'unknown' : false }
       )
     }
   }

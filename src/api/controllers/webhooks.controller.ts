@@ -230,7 +230,7 @@ export class WebhooksController {
     summary: 'Send a test event',
     description:
       'Queues a `ping` event to the webhook, through the same path as the real ones: the signature, the address check and the retries. The answer is the pending delivery; follow it in the list of deliveries. A webhook of every session needs `sessionId` to say which session the ping comes from. A ping has `seq: 0` and is not part of any session sequence. A webhook accepts `WEBHOOK_TEST_MAX_PER_MINUTE` pings a minute; one more is `429 RATE_LIMITED` with `Retry-After`.',
-    errors: [...ON_WEBHOOK, 'RATE_LIMITED'],
+    errors: [...ON_WEBHOOK, 'RATE_LIMITED', 'QUEUE_UNAVAILABLE'],
     examples: {
       request: null,
       response: {
@@ -288,7 +288,7 @@ export class WebhooksController {
     summary: 'Retry the dead letters of a webhook',
     description:
       'Puts the failed deliveries of the webhook back in the queue, up to 500 per call; `more` tells there are others, and calling again takes them. They are sent with the current URL and secret, in no particular order: the receiver orders by `seq`.',
-    errors: ON_WEBHOOK,
+    errors: [...ON_WEBHOOK, 'QUEUE_UNAVAILABLE'],
     examples: { request: null, response: { retried: 12, more: false } },
     wwebjs: [],
     gateway: true
@@ -310,7 +310,7 @@ export class WebhooksController {
     summary: 'Retry a delivery',
     description:
       'Puts a failed delivery back in the queue. Only a dead letter can be retried: a delivery that succeeded is never sent twice, and one that is still pending is already on its way (`404 NOT_FOUND` for both).',
-    errors: ON_WEBHOOK,
+    errors: [...ON_WEBHOOK, 'QUEUE_UNAVAILABLE'],
     examples: { request: null, response: { ...DELIVERY_EXAMPLE, status: 'pending' } },
     wwebjs: [],
     gateway: true
