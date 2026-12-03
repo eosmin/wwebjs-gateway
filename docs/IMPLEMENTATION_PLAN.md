@@ -356,7 +356,7 @@ Found in the security reviews of steps 1.4 and 1.5 and deliberately left for the
 | 10.1 | done | `test/10-1-chaos-redis-postgres` | 2026-11-21 |
 | 10.2 | done | `test/10-1-chaos-redis-postgres` | 2026-11-21 |
 | 10.3 | done | `test/10-1-chaos-redis-postgres` | 2026-11-21 |
-| 10.4 | todo | - | - |
+| 10.4 | done | `test/10-4-webhook-storm-client-crash` | 2026-12-03 |
 | 10.5 | todo | - | - |
 | 10.6 | todo | - | - |
 | 10.7 | todo | - | - |
