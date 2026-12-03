@@ -1,4 +1,10 @@
+const { availableParallelism } = require('node:os')
+
 module.exports = {
+  // The default of Jest (one less than the cores) up to six. Every worker ends the run holding about
+  // 500 MB, they all die together and Jest gives each 500 ms: with 11 of them the system alone took
+  // most of that, and a slow one fails the run (`scripts/jest-strict.ts`). Six also finishes no later
+  maxWorkers: Math.min(6, Math.max(1, availableParallelism() - 1)),
   testEnvironment: 'node',
   // `process.hrtime` stays real under `jest.useFakeTimers()`. The Node metrics of a MetricsService keep
   // intervals that cannot be stopped and measure with it: a faked value in between makes the next tick
