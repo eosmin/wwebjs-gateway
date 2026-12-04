@@ -88,6 +88,8 @@ async function main(): Promise<void> {
                 )
             })
           })
+        } else if (command.cmd === 'send-count') {
+          value = factory.clientFor(command.sessionId)?.callsOf('sendMessage').length
         } else if (command.cmd === 'release-sends') {
           releaseSend?.()
         }

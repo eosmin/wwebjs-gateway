@@ -1,6 +1,7 @@
 import { GatewayProcess } from '../helpers/chaos-process.js'
 import {
   type ChaosContainer,
+  eventually,
   removeChaosContainers,
   startPostgres,
   startRedis
@@ -140,5 +141,60 @@ describe('crash while an order buffer holds messages (chaos)', () => {
     await restarted.untilUnemitted(sessionId, 0)
 
     expect(restarted.messageIds(sessionId).sort()).toEqual(['held', 'missed'])
+  }, 240_000)
+})
+
+// Step 10.5, with the whole gateway: it is killed while a send is in flight, so the job stays in Redis
+// with its dispatch mark and nobody recorded how it ended. The next process must not send it again.
+describe('crash while a send is in flight (chaos)', () => {
+  let postgres: ChaosContainer
+  let redis: ChaosContainer
+  const processes: GatewayProcess[] = []
+
+  const boot = async (): Promise<GatewayProcess> => {
+    const gateway = await GatewayProcess.start({
+      DATABASE_URL: postgres.url,
+      REDIS_URL: redis.url
+    })
+    processes.push(gateway)
+    return gateway
+  }
+
+  beforeAll(async () => {
+    postgres = await startPostgres()
+    redis = await startRedis()
+  }, 180_000)
+
+  afterAll(async () => {
+    await Promise.all(processes.map(gateway => gateway.dispose()))
+    await removeChaosContainers()
+  }, 60_000)
+
+  it('ends the marked job as UNKNOWN_OUTCOME after the restart, without a second dispatch', async () => {
+    const crashed = await boot()
+    const sessionId = await crashed.openSession()
+    await crashed.command({ cmd: 'hold-sends', sessionId })
+    // Never answered: the process dies with it
+    const lost = crashed.send(sessionId, 'in flight', 'killed-send').catch(() => undefined)
+    await crashed.untilSeen('send-started')
+    expect((await crashed.kill()).signal).toBe('SIGKILL')
+    await lost
+
+    const restarted = await boot()
+    await restarted.emitWhenPresent(sessionId, { event: 'ready', data: {} })
+    // BullMQ takes the job back once its lock expired; until then the key answers that it is queued
+    let answer: { status: number; body: unknown } | undefined
+    await eventually(
+      async () => {
+        answer = await restarted.send(sessionId, 'in flight', 'killed-send')
+        return answer.status === 502
+      },
+      { what: 'the job of the killed process to end', timeoutMs: 150_000, everyMs: 5_000 }
+    )
+
+    expect(answer?.body).toMatchObject({ error: { code: 'UNKNOWN_OUTCOME' } })
+    // A later message goes out: the lane moved on, and it is the only send this process ever made
+    expect((await restarted.send(sessionId, 'after')).status).toBe(201)
+    expect(await restarted.command({ cmd: 'send-count', sessionId })).toBe(1)
   }, 240_000)
 })

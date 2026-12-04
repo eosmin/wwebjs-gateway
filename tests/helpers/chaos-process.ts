@@ -30,8 +30,18 @@ interface HoldSendsCommand {
 interface ReleaseSendsCommand {
   cmd: 'release-sends'
 }
+// How many times the client of the session was asked to send in this process
+interface SendCountCommand {
+  cmd: 'send-count'
+  sessionId: string
+}
 export type CommandBody =
-  EmitCommand | UnemittedCommand | HistoryCommand | HoldSendsCommand | ReleaseSendsCommand
+  | EmitCommand
+  | UnemittedCommand
+  | HistoryCommand
+  | HoldSendsCommand
+  | ReleaseSendsCommand
+  | SendCountCommand
 export type ChildCommand = CommandBody & { id: number }
 
 export type ChildMessage =
