@@ -20,6 +20,10 @@ describe('ReadinessService', () => {
   let dataPath: string
   let service: ReadinessService
   let metrics: MetricsService
+  // Terminus times a check out with `AbortSignal.timeout`, which fake timers do not reach. The test
+  // owns every deadline, so a loaded machine cannot let a check that answers run out of time
+  let deadlines: { ms: number; expire: () => void }[]
+  let deadlineSpy: jest.SpyInstance
 
   const unavailable = async (): Promise<Record<string, number>> =>
     Object.fromEntries(
@@ -30,6 +34,12 @@ describe('ReadinessService', () => {
     )
 
   beforeEach(async () => {
+    deadlines = []
+    deadlineSpy = jest.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+      const controller = new AbortController()
+      deadlines.push({ ms, expire: () => controller.abort(new Error('deadline')) })
+      return controller.signal
+    })
     dataPath = await mkdtemp(join(tmpdir(), 'wwebjs-ready-'))
     queryRaw.mockReset().mockResolvedValue([{ secret: 'must not reach the result' }])
     ping.mockReset().mockResolvedValue('PONG')
@@ -49,7 +59,7 @@ describe('ReadinessService', () => {
   })
 
   afterEach(async () => {
-    jest.useRealTimers()
+    deadlineSpy.mockRestore()
     await moduleRef.close()
     await rm(dataPath, { recursive: true, force: true })
   })
@@ -132,13 +142,25 @@ describe('ReadinessService', () => {
   })
 
   it('counts a dependency that does not answer in time as down', async () => {
-    jest.useFakeTimers()
-    ping.mockReturnValue(new Promise(() => undefined))
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined)
+    // The deadline of a check is taken right before the check runs: the last one is the one of Redis
+    ping.mockImplementation(() => {
+      const own = deadlines.at(-1)
+      queueMicrotask(() => own?.expire())
+      return new Promise(() => undefined)
+    })
 
-    const pending = service.readiness()
-    await jest.runOnlyPendingTimersAsync()
+    const result = await service.readiness()
 
-    expect(await pending).toMatchObject({ status: 'error', error: { redis: { status: 'down' } } })
+    expect(result).toMatchObject({
+      status: 'error',
+      error: { redis: { status: 'down' } },
+      info: { postgres: { status: 'up' }, dataPath: { status: 'up' } }
+    })
+    expect(deadlines.map(deadline => deadline.ms)).toEqual([2000, 2000, 2000])
+    expect(String(warn.mock.calls.at(-1)?.[0])).toBe(
+      'Health check failed: redis (timeout of 2000ms exceeded)'
+    )
   })
 
   describe('logging', () => {

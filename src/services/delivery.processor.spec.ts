@@ -105,6 +105,9 @@ const v2 = (secret: string, headers: IncomingHttpHeaders, body: string): string 
     .digest('hex')}`
 }
 
+// The deadline of a request when a test does not ask for one
+const DEFAULT_TIMEOUT_MS = 2000
+
 describe('DeliveryProcessor', () => {
   let server: Server
   let port = 0
@@ -116,6 +119,21 @@ describe('DeliveryProcessor', () => {
   // when the test opens it: no timer decides whether a slot is still taken
   let arrived: (() => void) | undefined
   let gate: Promise<void> | undefined
+
+  // A request of the default deadline never runs out of time, so a loaded machine cannot fail a
+  // delivery that is answered; Jest still ends one that is not. A test of the timeout asks for its own
+  let deadlineSpy: jest.SpyInstance
+
+  beforeEach(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal)
+    deadlineSpy = jest
+      .spyOn(AbortSignal, 'timeout')
+      .mockImplementation(ms =>
+        ms === DEFAULT_TIMEOUT_MS ? new AbortController().signal : timeout(ms)
+      )
+  })
+
+  afterEach(() => deadlineSpy.mockRestore())
 
   beforeAll(async () => {
     server = createServer((request, response) => {
@@ -207,7 +225,7 @@ describe('DeliveryProcessor', () => {
     const config = parseEnv({
       ...TEST_ENV,
       WEBHOOK_PRIVATE_HOST_ALLOWLIST: LOOPBACK,
-      WEBHOOK_TIMEOUT_MS: '2000',
+      WEBHOOK_TIMEOUT_MS: String(DEFAULT_TIMEOUT_MS),
       ...options.env
     })
     const breaker = new WebhookBreaker(config, metrics)
@@ -555,14 +573,16 @@ describe('DeliveryProcessor', () => {
       await arrival
       const second = job({ data: { deliveryId: 'd2', webhookId: 'w1', envelope: envelope() } })
       const random = jest.spyOn(Math, 'random').mockReturnValue(0.5)
+      const now = Date.now()
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
 
       await expect(processor.process(second, 'token-2')).rejects.toBeInstanceOf(DelayedError)
 
       random.mockRestore()
+      clock.mockRestore()
       const [until, token] = (second.moveToDelayed as jest.Mock).mock.calls[0] as [number, string]
-      // Between 500 ms and 1000 ms from now (0.5 of the jitter is 250 ms on top of 500 ms)
-      expect(until - Date.now()).toBeGreaterThan(500)
-      expect(until - Date.now()).toBeLessThanOrEqual(750)
+      // 500 ms plus a jitter of up to 500 ms more: 0.5 of it is 250 ms
+      expect(until - now).toBe(750)
       expect(token).toBe('token-2')
       // A saturated webhook is told apart from a failing one
       expect(await results(metrics)).toEqual({ deferred: 1 })
@@ -1079,10 +1099,18 @@ describe('DeliveryProcessor', () => {
       require.mockRejectedValueOnce(Object.assign(new Error('down'), { name: 'DatabaseDownError' }))
       const waiting = job({ attemptsMade: 2 })
 
+      const random = jest.spyOn(Math, 'random').mockReturnValue(0.5)
+      const now = Date.now()
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
+
       await expect(processor.process(waiting, 'token-1')).rejects.toBeInstanceOf(DelayedError)
 
+      random.mockRestore()
+      clock.mockRestore()
+
       const [until, token] = (waiting.moveToDelayed as jest.Mock).mock.calls[0] as [number, string]
-      expect(until - Date.now()).toBeGreaterThan(4000)
+      // 5 s plus a jitter of up to 5 s more: 0.5 of it is 2.5 s
+      expect(until - now).toBe(7500)
       expect(token).toBe('token-1')
       expect(received).toHaveLength(0)
       expect(recordAttempt).not.toHaveBeenCalled()
