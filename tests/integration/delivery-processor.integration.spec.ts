@@ -276,6 +276,36 @@ describe('delivery processor (integration)', () => {
     expect(second).toEqual({ id: 'm4b' })
   })
 
+  // A finished job is kept for a while: with the file in it, the byte budget would bound nothing
+  it.each([
+    ['delivered', 200, 'success', 'completed'],
+    ['gave up', 500, 'failed', 'failed']
+  ] as const)(
+    'drops the inline file from Redis once the job has %s',
+    async (_label, status, rowStatus, state) => {
+      handle = () => Promise.resolve(status)
+      const { id } = await createWebhook()
+      const changed = await call('PATCH', `/v1/webhooks/${id}`, { mediaMode: 'inline' })
+      expect(changed.statusCode).toBe(200)
+      const file = Buffer.alloc(3000, 1).toString('base64')
+      publish('message', {
+        id: `m-file-${state}`,
+        media: { mimetype: 'image/png', size: 3000, base64: file }
+      })
+
+      const [row] = await deliveryOf(id, rowStatus)
+
+      expect(received[0]?.body).toContain(file)
+      const stored = await until(async () => {
+        const jobs = await queue?.getJobs([state])
+        const found = jobs?.find(job => job.id?.startsWith(`${row?.id}_`) === true)
+        return found !== undefined && !JSON.stringify(found.data).includes(file) ? found : undefined
+      }, 'the finished job to drop its file')
+      expect(stored.id?.endsWith(`_${id}`)).toBe(true)
+      expect(stored.data).toMatchObject({ envelope: { data: { media: { size: 3000 } } } })
+    }
+  )
+
   it('delivers a job whose row was never stored, and drops the job of a webhook that is gone', async () => {
     const { id } = await createWebhook()
     const envelope = {
