@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+
 import { Body, Controller, Get, HttpCode, Post } from '@nestjs/common'
 import { APP_PIPE } from '@nestjs/core'
 import type { NestFastifyApplication } from '@nestjs/platform-fastify'
@@ -343,12 +345,25 @@ describe('setupDocs', () => {
     expect(responses?.['409']).not.toHaveProperty('headers')
   })
 
-  it('leaves a route outside the registry as Nest generated it, plus the global 429', async () => {
+  it('leaves a route outside the registry as Nest generated it, plus the global 429 and 503', async () => {
     const operation = (await fetchDocument()).paths['/v1/plain']?.get
 
     expect(operation?.operationId).toBe('PlainController.plain')
     expect(operation).not.toHaveProperty('x-scope')
-    expect(Object.keys(operation?.responses ?? {})).toEqual(['200', '429'])
+    expect(Object.keys(operation?.responses ?? {})).toEqual(['200', '429', '503'])
+  })
+
+  it('does not advertise the refusal of a stopping gateway on the probes, which are exempt', () => {
+    const committed = JSON.parse(readFileSync('docs/openapi.json', 'utf8')) as {
+      paths: Record<string, { get?: { responses: Record<string, unknown> } }>
+    }
+
+    expect(JSON.stringify(committed.paths['/ready']?.get?.responses['503'])).toContain(
+      'HealthResultDto'
+    )
+    for (const path of ['/health', '/ready', '/metrics']) {
+      expect(JSON.stringify(committed.paths[path]?.get?.responses)).not.toContain('SHUTTING_DOWN')
+    }
   })
 
   it('does not mount /docs when ENABLE_DOCS is false', async () => {

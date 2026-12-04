@@ -31,7 +31,7 @@ An admin key (the bootstrap key, or a database key without a session) reaches ev
 - **Who can reach what the allowlist opens.** `WEBHOOK_PRIVATE_HOST_ALLOWLIST` is one list for the whole gateway, not one per key or per session: every key with the `webhooks` scope can create a webhook to any host on it, with any path and port, and `POST /v1/webhooks/:id/test` then sends it a signed `ping` and shows the HTTP status (or the kind of connection failure) in the list of deliveries. A host on the list is therefore readable by status and probeable by port for all of those keys, and the list should name only the receivers that are meant to be reached. A webhook accepts `WEBHOOK_TEST_MAX_PER_MINUTE` test pings a minute (`429 RATE_LIMITED`, with `Retry-After`) so the test cannot be used as a stream of requests. Media URLs of a send do not use this list: they have `MEDIA_PRIVATE_HOST_ALLOWLIST`, empty by default ([messages](messages.md)).
 - **How the request leaves.** Every delivery, and every media download by URL, opens a connection of its own to the address that was just checked. It never reuses a socket and never goes through the proxy of the environment (`HTTP_PROXY`, `HTTPS_PROXY`, `NODE_USE_ENV_PROXY`), so the gateway needs direct egress.
 - **How wide the allowlists may be.** In production an entry is at least `/8` (IPv4) or `/7` (IPv6), such as `10.0.0.0/8` or `fc00::/7`. An IPv6 entry opens IPv4 addresses only when it is written inside `::ffff:0:0/96`.
-- **Use `https://`.** The signature covers `${timestamp}.${rawBody}` only: the `X-Gateway-*` headers (`Event`, `Delivery`, `Seq`) travel unsigned, and over `http://` anyone on the path can read the event and change them. `http://` is for a private network you trust.
+- **Use `https://`.** Over `http://` anyone on the path can read the event. `X-Gateway-Signature-V2` lets the receiver refuse a request whose `X-Gateway-Event`, `Delivery` or `Seq` were changed (the first signature does not cover them, see *What a delivery looks like*), but it hides nothing. `http://` is for a private network you trust.
 - **Limit.** A session can have `WEBHOOKS_MAX_PER_SESSION` webhooks (20 by default), and the webhooks of every session (`sessionId: null`) count as one more group with the same limit. Each webhook is a job in Redis for every event of its session, so this bounds that memory. Creating one more answers `409 MAX_WEBHOOKS_REACHED`; the disabled ones count.  The count and the insert are one step per session, so a burst of creations cannot pass the limit (the gateway is a single instance).
 - `events`: the event names delivered ([events](events.md)), or `["*"]` for every event **except `qr` and `code`**. It defaults to `["*"]`; a `*` among other names replaces them. A QR code and a pairing code let whoever receives them link a device to the WhatsApp account, so they are delivered only to a webhook that names them (`["qr"]`, `["code"]`), and only a key with the `manage` scope can create or change a webhook that does: with `webhooks` alone the route answers `403 INSUFFICIENT_SCOPE` (`details.scope: "manage"`), and so does any change (even of its URL) or secret rotation of a webhook that already names them. The check is made on the webhook as it is when the change is written: if another request changed it in between, the check is made again, and `409 WEBHOOK_CHANGED` is the answer when it keeps changing (read it and retry). A webhook with `*` that received them before this rule stops receiving them; a webhook that already named them keeps receiving them (review them: `GET /v1/webhooks`). Their stored copy is always `[Redacted]`.
 - `enabled`: a disabled webhook receives nothing. It defaults to `true`.
@@ -121,8 +121,9 @@ The envelope of [events](events.md) is the body of the POST, as JSON. The reques
 | `X-Gateway-Seq` | The `seq` of the event in its session (`0` for a `ping`). |
 | `X-Gateway-Timestamp` | Unix seconds when **this attempt** was made. |
 | `X-Gateway-Signature` | `sha256=<hex>`: the HMAC-SHA256, with the secret of the webhook, of `${timestamp}.${rawBody}`. |
+| `X-Gateway-Signature-V2` | `sha256=<hex>`: the same HMAC over the headers above and the body. **Verify this one.** |
 
-`rawBody` is the exact text of the request body, byte for byte. Verify before parsing, over the raw bytes, and compare in constant time:
+The text of the second signature is six parts joined by a line feed (`\n`): the word `v2`, then the values of `X-Gateway-Timestamp`, `X-Gateway-Delivery`, `X-Gateway-Event` and `X-Gateway-Seq` exactly as received, then the body. `rawBody` is the exact text of the request body, byte for byte. Verify before parsing, over the raw bytes, and compare in constant time:
 
 ```js
 import { createHmac, timingSafeEqual } from 'node:crypto'
@@ -130,13 +131,26 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 function verify(secret, headers, rawBody, toleranceSeconds = 300) {
   const timestamp = Number(headers['x-gateway-timestamp'])
   if (!Number.isInteger(timestamp) || Math.abs(Date.now() / 1000 - timestamp) > toleranceSeconds) return false
-  const expected = createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest()
-  const given = Buffer.from((headers['x-gateway-signature'] ?? '').replace(/^sha256=/, ''), 'hex')
+  const signed = [
+    'v2',
+    headers['x-gateway-timestamp'],
+    headers['x-gateway-delivery'],
+    headers['x-gateway-event'],
+    headers['x-gateway-seq'],
+    rawBody
+  ].join('\n')
+  const expected = createHmac('sha256', secret).update(signed).digest()
+  const given = Buffer.from((headers['x-gateway-signature-v2'] ?? '').replace(/^sha256=/, ''), 'hex')
   return given.length === expected.length && timingSafeEqual(given, expected)
 }
 ```
 
-Reference vector: secret `whsec_vector`, timestamp `1767225600` and body `{"id":"evt_1","seq":7}` give `sha256=4e7cd92215110c8a5c9eaefa53663c809c974cb2a6ebebc753d9acc29a849b32`.
+Reference vectors, with secret `whsec_vector`, timestamp `1767225600` and body `{"id":"evt_1","seq":7}`:
+
+- `X-Gateway-Signature-V2`, with delivery `d_1`, event `message` and seq `7`: `sha256=dae489953a22166efc78e5b8977f2a94b2c498827e373f2d45d486ef6e00eeed`.
+- `X-Gateway-Signature`: `sha256=4e7cd92215110c8a5c9eaefa53663c809c974cb2a6ebebc753d9acc29a849b32`.
+
+**Moving from the first signature.** `X-Gateway-Signature` is sent as before, so a receiver that checks it keeps working, without protection for the three headers it does not cover. Change the receiver to require `X-Gateway-Signature-V2` and to ignore the first one: a receiver that falls back to the first when the second is missing can be talked into it by removing the header.
 
 ### What counts as delivered, and what is tried again
 
@@ -154,12 +168,14 @@ Every attempt reads the webhook again, so what it finds is what applies:
 - **Delivery already `success`**: not sent a second time.
 - **Delivery without a row** (it could not be stored, see above): sent all the same, and nothing records its attempts.
 - **Rotated secret / changed URL**: used as they are now (see *The secret*).
+- **Changed `mediaMode` / `includeRaw`** (or `INCLUDE_RAW`, `WEBHOOK_INLINE_MEDIA_MAX_BYTES`): applied again to what is queued and to a retry by hand, so `raw`, the `media` block and its `base64` that the webhook no longer takes are not sent. It only takes away: what was left out when the event was dispatched is not added back. A request already on its way is not changed. The queued job and the stored row keep what they were made with until they are purged.
+- **Event the webhook no longer names** (its `events` changed while the delivery waited): not sent. The delivery goes to `failed` with `lastError: "The webhook no longer receives this event"`, so `retry-failed` sends it once the webhook names it again. A `ping` is always sent. This also keeps a queued `qr` or `code` from a URL set after the webhook stopped naming them.
 
 ### A reference receiver
 
 `tests/helpers/webhook-receiver.ts` is a receiver written from this page, not from the code of the gateway; the integration suite (`tests/integration/webhooks.integration.spec.ts`) proves that what the gateway sends is accepted by it. It does three things, and a receiver of your own should too:
 
-1. **Verify before trusting**: the signature over the raw bytes, compared in constant time, and a timestamp within 5 minutes of the clock (a captured request cannot be replayed later). Answer `401` otherwise.
+1. **Verify before trusting**: `X-Gateway-Signature-V2` over the headers and the raw bytes, compared in constant time, and a timestamp within 5 minutes of the clock (a captured request cannot be replayed later). Answer `401` otherwise.
 2. **Tolerate repeats**: remember the `X-Gateway-Delivery` of what it handled; a repeat is answered `200` again and not handled twice (answering an error would only make the gateway send it once more).
 3. **Order by `seq`, per session**, holding an event until the ones before it have arrived, because retries reach the receiver in no particular order:
 
@@ -201,7 +217,7 @@ Each purge runs even when another fails, and a failed run is tried again (3 atte
 
 **Stale `pending` deliveries.** A delivery is `pending` while a job will still try it. A second job, every 10 minutes, looks at the `pending` rows older than 2 minutes and asks the queue about each one. Age alone never decides: a row whose job is waiting for its next retry is left alone however old it is. A row whose job already finished is settled at once; a row with **no job at all** is settled only once it is older than 30 minutes.
 
-When an attempt ends the job, the processor returns one word, which BullMQ keeps with the finished job: `delivered` (the receiver answered `2xx`) or `dropped` (the job ended without an attempt: the webhook was deleted or belongs to another, the delivery was already `success`, the webhook is disabled, or the event was stored without its credential). It is only that word: never the URL, the secret, the signature or the payload.
+When an attempt ends the job, the processor returns one word, which BullMQ keeps with the finished job: `delivered` (the receiver answered `2xx`) or `dropped` (the job ended without an attempt: the webhook was deleted or belongs to another, the delivery was already `success`, the webhook is disabled or no longer names the event, or the event was stored without its credential). It is only that word: never the URL, the secret, the signature or the payload.
 
 | What the queue holds for the row | What the sweep does |
 | --- | --- |
@@ -255,6 +271,6 @@ The first three are the management routes. They need a key with the `webhooks` s
 
 ## Redis for the queues
 
-BullMQ keeps the queues in Redis: the jobs of the deliveries (with the event, and the file in base64 for the webhooks in `inline` mode), the events held while their webhooks cannot be read (up to `WEBHOOK_HELD_EVENTS_MAX`), the send queues and the schedules. Run Redis with **`maxmemory` set and `maxmemory-policy noeviction`**, never an `allkeys-*` or `volatile-*` policy: those delete queue keys to make room, and a job or a lock that disappears is a delivery or a send lost without any error. With `noeviction` a full Redis refuses new writes instead, which the gateway reports (`not_queued`, a failing enqueue) and the dead letters recover. Leave room for the worst case: the jobs kept after they finish (an hour of completed ones, a day of failed ones, an hour for the failed ones of an `inline` webhook) times the size of the events, the files included. The send queues are bounded in bytes (`SEND_QUEUE_MAX_BYTES_TOTAL`, see [send-queue.md](send-queue.md)); **the delivery queues are not**, so webhooks in `inline` mode with a consumer that is down are what can fill Redis. When it is full the gateway stays up: a delivery that cannot be queued is a dead letter (`not_queued`), an incoming message that cannot be numbered is published again once there is room, and `retry-failed` sends the dead letters. Events that are not stored messages (acks, presence, state changes) are lost for that time. The `docker-compose.yml` of the repository sets the policy; the size is yours to choose for your host.
+BullMQ keeps the queues in Redis: the jobs of the deliveries (with the event, and the file in base64 for the webhooks in `inline` mode), the events held while their webhooks cannot be read (up to `WEBHOOK_HELD_EVENTS_MAX`), the send queues and the schedules. Run Redis with **`maxmemory` set and `maxmemory-policy noeviction`**, never an `allkeys-*` or `volatile-*` policy: those delete queue keys to make room, and a job or a lock that disappears is a delivery or a send lost without any error. With `noeviction` a full Redis refuses new writes instead, which the gateway reports (`not_queued`, a failing enqueue) and the dead letters recover. Leave room for the worst case: the jobs kept after they finish (an hour of completed ones, a day of failed ones, an hour for the failed ones of an `inline` webhook) times the size of the events, the files included. The send queues are bounded in bytes (`SEND_QUEUE_MAX_BYTES_TOTAL`, see [send-queue.md](send-queue.md)); **the delivery queues are not**, so webhooks in `inline` mode with a consumer that is down are what can fill Redis. When it is full the gateway stays up: a delivery that cannot be queued is a dead letter (`not_queued`), an incoming message that cannot be numbered is published again once there is room, and `retry-failed` sends the dead letters. Events that are not stored messages (acks, presence, state changes) are lost for that time. The compose files of the repository set the policy; `docker-compose.prod.yml` also requires the size, `REDIS_MAXMEMORY`, which is yours to choose for your host.
 
 > **Status.** Milestone 7 is complete: the routes, the queue, the dispatcher, the processor, the retention job, the media block and the integration suite are in place. Milestone 8 adds the inbound hooks: the service (8.1) and the routes (8.2).

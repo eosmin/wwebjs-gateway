@@ -60,3 +60,5 @@ The other options and why each was not chosen.
 | [0028](0028-the-container-is-the-boundary-of-the-browser.md) | The container is the boundary of the browser |
 | [0029](0029-recover-unpublished-messages-a-page-at-a-time.md) | The unpublished messages are recovered a page at a time, and a chat's new messages wait behind them |
 | [0030](0030-a-failed-write-of-a-session-is-not-forgotten.md) | What a failed write of a session leaves undone is retried, and a new session never inherits it |
+| [0031](0031-sign-the-delivery-headers-with-a-second-signature.md) | The delivery headers are signed with a second signature, and the first stays |
+| [0032](0032-cap-the-shutdown-phases-and-park-late-events.md) | Cap the shutdown phases and park the events of the messages kept back |

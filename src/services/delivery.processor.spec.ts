@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto'
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 
@@ -91,6 +92,16 @@ const envelope = (overrides: Partial<DeliveryEnvelope> = {}): DeliveryEnvelope =
 interface Received {
   headers: IncomingHttpHeaders
   body: string
+}
+
+// The second signature as docs/webhooks.md tells a receiver to compute it, from what it received
+const v2 = (secret: string, headers: IncomingHttpHeaders, body: string): string => {
+  const signed = ['timestamp', 'delivery', 'event', 'seq'].map(
+    name => headers[`x-gateway-${name}`] as string
+  )
+  return `sha256=${createHmac('sha256', secret)
+    .update(['v2', ...signed, body].join('\n'))
+    .digest('hex')}`
 }
 
 describe('DeliveryProcessor', () => {
@@ -481,6 +492,124 @@ describe('DeliveryProcessor', () => {
 
       expect(await results(metrics)).toEqual({ success: 1 })
       expect((await metrics.metrics.webhookDurationSeconds.get()).values.length).toBeGreaterThan(0)
+    })
+
+    // The second signature covers the headers a receiver acts on, which the first one does not
+    it('signs the delivery id, the event and the seq with the body in a second signature', async () => {
+      const { processor } = setup()
+
+      await processor.process(job())
+
+      const { headers, body } = received[0] as Received
+      expect(headers['x-gateway-signature-v2']).toBe(v2(SECRET, headers, body))
+      const timestamp = Number(headers['x-gateway-timestamp'])
+      expect(headers['x-gateway-signature']).toBe(signWebhook(SECRET, timestamp, body))
+    })
+  })
+
+  describe('the shape of what is sent', () => {
+    const media = { mimetype: 'image/png', size: 3, downloadUrl: 'https://gw/media' }
+    const message = (id: string) => ({
+      id,
+      body: SENTINEL,
+      raw: { type: 'image' },
+      media: { ...media, base64: 'YWJj' }
+    })
+    const queued = (event = 'message', data: DeliveryEnvelope['data'] = message('m1')) =>
+      job({ data: { deliveryId: 'd1', webhookId: 'w1', envelope: envelope({ event, data }) } })
+    const sentData = (index = 0): unknown =>
+      (JSON.parse((received[index] as Received).body) as DeliveryEnvelope).data
+
+    it('applies the mode and the raw choice the webhook has at each attempt', async () => {
+      answer = index => ({ status: index === 0 ? 500 : 200 })
+      const { processor } = setup({
+        webhooks: [
+          webhook({ mediaMode: 'inline', includeRaw: true }),
+          webhook({ mediaMode: 'none', includeRaw: false })
+        ]
+      })
+
+      await expect(processor.process(queued())).rejects.toThrow()
+      await processor.process({ ...queued(), attemptsMade: 1 })
+
+      expect(sentData(0)).toEqual(message('m1'))
+      expect(sentData(1)).toEqual({ id: 'm1', body: SENTINEL })
+      const { headers, body } = received[1] as Received
+      expect(headers['x-gateway-signature']).toBe(
+        signWebhook(SECRET, Number(headers['x-gateway-timestamp']), body)
+      )
+      expect(headers['x-gateway-signature-v2']).toBe(v2(SECRET, headers, body))
+    })
+
+    it('drops the bytes of a webhook that went back to references', async () => {
+      const { processor } = setup({ webhooks: [webhook({ includeRaw: true })] })
+
+      await processor.process(queued())
+
+      expect(sentData()).toEqual({ ...message('m1'), media })
+    })
+
+    it('drops the bytes over the inline limit of the moment', async () => {
+      const { processor } = setup({
+        webhooks: [webhook({ mediaMode: 'inline' })],
+        env: { WEBHOOK_INLINE_MEDIA_MAX_BYTES: '2' }
+      })
+
+      await processor.process(queued())
+
+      expect(sentData()).toMatchObject({ media })
+      expect(sentData()).not.toHaveProperty('media.base64')
+    })
+
+    it('follows INCLUDE_RAW for a webhook that makes no choice', async () => {
+      const { processor } = setup({ env: { INCLUDE_RAW: 'false' } })
+
+      await processor.process(queued())
+
+      expect(sentData()).not.toHaveProperty('raw')
+    })
+
+    // The job was made while INCLUDE_RAW was on: turned off since, nothing carries raw data
+    it('sends no raw once INCLUDE_RAW is off, whatever the webhook chose before', async () => {
+      const { processor } = setup({
+        webhooks: [webhook({ includeRaw: true })],
+        env: { INCLUDE_RAW: 'false' }
+      })
+
+      await processor.process(queued())
+
+      expect(sentData()).not.toHaveProperty('raw')
+    })
+
+    it('sends an event whose name the catalog does not know as it is', async () => {
+      const { processor } = setup()
+
+      await expect(processor.process(queued('constructor', { raw: 'content' }))).resolves.toBe(
+        'delivered'
+      )
+
+      expect(sentData()).toEqual({ raw: 'content' })
+    })
+
+    it('reaches every message of a batch', async () => {
+      const { processor } = setup({ webhooks: [webhook({ mediaMode: 'none', includeRaw: false })] })
+
+      await processor.process(queued('message_batch', { messages: [message('m1'), message('m2')] }))
+
+      expect(sentData()).toEqual({
+        messages: [
+          { id: 'm1', body: SENTINEL },
+          { id: 'm2', body: SENTINEL }
+        ]
+      })
+    })
+
+    it('leaves the keys of an event that carries no message as they are', async () => {
+      const { processor } = setup({ webhooks: [webhook({ mediaMode: 'none', includeRaw: false })] })
+
+      await processor.process(queued('call', { raw: 'content', media: 'content' }))
+
+      expect(sentData()).toEqual({ raw: 'content', media: 'content' })
     })
   })
 
@@ -940,12 +1069,38 @@ describe('DeliveryProcessor', () => {
     })
   })
 
+  // The events of a webhook can change while a delivery waits: without `qr` or `code`, a key that
+  // may not name them can point the webhook elsewhere
+  describe('an event the webhook no longer names', () => {
+    const queued = (event: string) =>
+      job({ data: { deliveryId: 'd1', webhookId: 'w1', envelope: envelope({ event, data: {} }) } })
+
+    it.each([
+      ['message', ['call']],
+      ['qr', ['*']],
+      ['code', ['*', 'qr']]
+    ])('does not send a %s to a webhook of %j, and leaves a dead letter', async (event, events) => {
+      const { processor, failUnqueued } = setup({ webhooks: [webhook({ events })] })
+
+      await expect(processor.process(queued(event))).resolves.toBe('dropped')
+
+      expect(received).toHaveLength(0)
+      expect(failUnqueued).toHaveBeenCalledWith('d1', 'The webhook no longer receives this event')
+    })
+
+    it('still sends a ping', async () => {
+      const { processor } = setup({ webhooks: [webhook({ events: ['call'] })] })
+
+      await expect(processor.process(queued('ping'))).resolves.toBe('delivered')
+    })
+  })
+
   describe('events stored without their credential', () => {
     it.each([
       ['qr', { qr: REDACTED }],
       ['code', { code: REDACTED }]
     ])('does not send a %s that carries only the redaction', async (name, data) => {
-      const { processor, failUnqueued } = setup()
+      const { processor, failUnqueued } = setup({ webhooks: [webhook({ events: [name] })] })
 
       await expect(
         processor.process(
@@ -960,7 +1115,7 @@ describe('DeliveryProcessor', () => {
     })
 
     it('sends the real qr of an automatic retry', async () => {
-      const { processor } = setup()
+      const { processor } = setup({ webhooks: [webhook({ events: ['qr'] })] })
 
       await processor.process(
         job({
@@ -997,13 +1152,16 @@ describe('DeliveryProcessor', () => {
       })
 
       await expect(processor.process(job())).rejects.toThrow()
-      const signature = (received[0] as Received).headers['x-gateway-signature'] as string
+      const { headers } = received[0] as Received
+      const signature = headers['x-gateway-signature'] as string
+      const second = headers['x-gateway-signature-v2'] as string
 
       const everything = JSON.stringify([logged, attempts])
       for (const secretThing of [
         SECRET,
         signature,
         signature.slice(7),
+        second.slice(7),
         'path-token-123',
         SENTINEL
       ]) {
@@ -1028,6 +1186,8 @@ describe('DeliveryProcessor', () => {
 
       expect(worker.name).toBe('webhook-deliveries')
       expect(worker.options['concurrency']).toBe(4)
+      // An attempt cut by a deploy, and by the next, is still made again
+      expect(worker.options['maxStalledCount']).toBe(5)
       expect(worker.options['lockDuration']).toBeGreaterThan(60000)
       expect(worker.options['connection']).toEqual({})
     })

@@ -129,13 +129,25 @@ sessions are restored in the background, without holding `/ready` ([sessions](se
 go away later, `/ready` answers `503` while `/health` stays `200`, and the workers resume by
 themselves when they return ([system](system.md)).
 
-On `SIGTERM`, `SIGINT`, `SIGHUP`, `SIGQUIT` or `SIGUSR2` the gateway turns `/ready` to `503` at once, publishes, sorted, the messages
-the order buffers hold (up to 5 s; what does not go out in time stays stored and the next `ready`
-publishes it), closes the send queue (a call in flight finishes within a bounded time, a send that
-only waits goes back to the queue) and lets the webhook dispatcher store and queue its deliveries
-(up to 5 s). All of it comes before Nest's shutdown, whose first phase stops the consumers of the
-event bus. Then it destroys the clients **without logging out** and closes Postgres and Redis; a hard exit timer ends a shutdown that hangs
-([send-queue](send-queue.md), [sessions](sessions.md)).
+On `SIGTERM`, `SIGINT`, `SIGHUP`, `SIGQUIT` or `SIGUSR2` the gateway turns `/ready` to `503` at once and
+takes no new work: every request but `/health`, `/ready` and `/metrics`, and every socket command, is
+answered `503 SHUTTING_DOWN` ([errors](errors.md)), while the connections stay open. Then it runs three
+phases, each with a cap, so the later ones always start
+([ADR 0032](adr/0032-cap-the-shutdown-phases-and-park-late-events.md)):
+
+| Phase       | Cap  | What runs                                                                                                                                                    |
+| ----------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `work`      | 17 s | Together: the order buffers publish what they hold, sorted (up to 5 s), and the send queue closes (a call in flight gets 15 s, a send that only waits stays) |
+| `consumers` | 5 s  | The webhook dispatcher stores and queues its deliveries; the held-event, delivery and retention workers stop (3 s for a job in hand)                          |
+| `close`     | 7 s  | Nest's shutdown: the clients are destroyed **without logging out** (4 s in all), the pipelines close, `seq` is saved, Postgres and Redis disconnect           |
+
+The first two come before Nest's shutdown, whose first phase stops the consumers of the event bus. A
+phase that does not end in time is logged and left behind, and the process then exits `1` instead of `0`.
+A hard exit at 30 s stays as the last resort ([send-queue](send-queue.md), [sessions](sessions.md)).
+
+An incoming message that arrives once the buffers were flushed is stored and published by the next run.
+The events about it (ack, edit, reaction, revoke, and its `message_create` twin) wait in Redis for up to
+seven days and go out right behind it ([ordering](ordering.md)).
 
 ## Single instance, on purpose
 

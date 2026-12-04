@@ -205,6 +205,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -327,6 +346,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -395,6 +433,25 @@
           },
           "429": {
             "description": "**RATE_LIMITED**: The API key or the client address sent more than RATE_LIMIT_MAX requests in a minute; wait the seconds in the Retry-After header.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -527,6 +584,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -625,6 +701,25 @@
           },
           "429": {
             "description": "**RATE_LIMITED**: The API key or the client address sent more than RATE_LIMIT_MAX requests in a minute; wait the seconds in the Retry-After header.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -761,7 +856,7 @@
             }
           },
           "503": {
-            "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.",
+            "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.\n\n**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -848,6 +943,25 @@
           },
           "429": {
             "description": "**RATE_LIMITED**: The API key or the client address sent more than RATE_LIMIT_MAX requests in a minute; wait the seconds in the Retry-After header.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -963,6 +1077,25 @@
           },
           "429": {
             "description": "**RATE_LIMITED**: The API key or the client address sent more than RATE_LIMIT_MAX requests in a minute; wait the seconds in the Retry-After header.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -1111,6 +1244,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -1201,6 +1353,25 @@
           },
           "500": {
             "description": "**INTERNAL**: Unexpected failure of the gateway; the message is hidden in production.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1335,6 +1506,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -1453,7 +1643,7 @@
             }
           },
           "503": {
-            "description": "**DATABASE_UNAVAILABLE**: Postgres cannot be reached or dropped the connection, so the request could not be served. Wait the seconds in the Retry-After header and repeat it; the gateway reconnects by itself. A write whose connection dropped mid-statement may have taken effect, so repeat it with an Idempotency-Key where the route takes one (or check the result first).",
+            "description": "**DATABASE_UNAVAILABLE**: Postgres cannot be reached or dropped the connection, so the request could not be served. Wait the seconds in the Retry-After header and repeat it; the gateway reconnects by itself. A write whose connection dropped mid-statement may have taken effect, so repeat it with an Idempotency-Key where the route takes one (or check the result first).\n\n**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -1596,6 +1786,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -1715,7 +1924,7 @@
             }
           },
           "503": {
-            "description": "**DATABASE_UNAVAILABLE**: Postgres cannot be reached or dropped the connection, so the request could not be served. Wait the seconds in the Retry-After header and repeat it; the gateway reconnects by itself. A write whose connection dropped mid-statement may have taken effect, so repeat it with an Idempotency-Key where the route takes one (or check the result first).",
+            "description": "**DATABASE_UNAVAILABLE**: Postgres cannot be reached or dropped the connection, so the request could not be served. Wait the seconds in the Retry-After header and repeat it; the gateway reconnects by itself. A write whose connection dropped mid-statement may have taken effect, so repeat it with an Idempotency-Key where the route takes one (or check the result first).\n\n**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -1843,6 +2052,25 @@
               }
             }
           },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "504": {
             "description": "**WHATSAPP_TIMEOUT**: WhatsApp Web did not answer within WA_CALL_TIMEOUT_MS.",
             "content": {
@@ -1953,6 +2181,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -2034,6 +2281,25 @@
           },
           "429": {
             "description": "**RATE_LIMITED**: The API key or the client address sent more than RATE_LIMIT_MAX requests in a minute; wait the seconds in the Retry-After header.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -2162,6 +2428,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -2301,6 +2586,25 @@
               }
             }
           },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "504": {
             "description": "**WHATSAPP_TIMEOUT**: WhatsApp Web did not answer within WA_CALL_TIMEOUT_MS.",
             "content": {
@@ -2431,6 +2735,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -2597,6 +2920,25 @@
               }
             }
           },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "504": {
             "description": "**WHATSAPP_TIMEOUT**: WhatsApp Web did not answer within WA_CALL_TIMEOUT_MS.",
             "content": {
@@ -2707,6 +3049,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -2858,6 +3219,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -3000,6 +3380,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -3117,6 +3516,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -3276,6 +3694,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -3401,6 +3838,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -3545,6 +4001,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -3662,6 +4137,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -3793,6 +4287,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -3909,6 +4422,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -4039,6 +4571,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -4162,6 +4713,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -4278,6 +4848,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -4432,6 +5021,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -4566,6 +5174,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -4689,6 +5316,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -4804,6 +5450,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -4942,6 +5607,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -5098,6 +5782,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -5237,6 +5940,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -5368,6 +6090,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -5520,6 +6261,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -5657,6 +6417,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -5782,6 +6561,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -5924,6 +6722,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -6050,6 +6867,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -6193,6 +7029,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -6315,6 +7170,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -6430,6 +7304,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -6574,6 +7467,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -6687,6 +7599,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -6816,6 +7747,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -6964,6 +7914,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -7099,6 +8068,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -7223,6 +8211,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -7376,6 +8383,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -7552,7 +8578,7 @@
             }
           },
           "503": {
-            "description": "**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.",
+            "description": "**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.\n\n**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -7708,6 +8734,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -7900,6 +8945,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -8046,6 +9110,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -8158,6 +9241,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -8293,6 +9395,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -8460,7 +9581,7 @@
             }
           },
           "503": {
-            "description": "**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.",
+            "description": "**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.\n\n**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -8612,6 +9733,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -8727,6 +9867,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -8869,6 +10028,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -8992,6 +10170,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -9107,6 +10304,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -9267,6 +10483,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -9448,6 +10683,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -9790,7 +11044,7 @@
             }
           },
           "503": {
-            "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.\n\n**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.",
+            "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.\n\n**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.\n\n**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -9956,6 +11210,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -10072,6 +11345,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -10213,6 +11505,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -10340,6 +11651,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -10477,6 +11807,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -10626,6 +11975,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -10787,6 +12155,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -10913,6 +12300,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -11047,6 +12453,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -11206,6 +12631,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -11343,6 +12787,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -11472,6 +12935,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -11638,6 +13120,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -11777,6 +13278,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -11892,6 +13412,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -12058,7 +13597,7 @@
             }
           },
           "503": {
-            "description": "**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.",
+            "description": "**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.\n\n**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -12195,6 +13734,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -12310,6 +13868,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -12449,6 +14026,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -12614,6 +14210,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -12772,6 +14387,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -12898,6 +14532,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -13034,6 +14687,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -13186,6 +14858,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -13310,6 +15001,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -13455,6 +15165,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -13585,6 +15314,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -13739,7 +15487,7 @@
             }
           },
           "503": {
-            "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.",
+            "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.\n\n**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -13890,6 +15638,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -15188,7 +16955,7 @@
             }
           },
           "503": {
-            "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.\n\n**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.",
+            "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.\n\n**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.\n\n**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -16462,7 +18229,7 @@
             }
           },
           "503": {
-            "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.\n\n**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.",
+            "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.\n\n**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.\n\n**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -16631,7 +18398,7 @@
             }
           },
           "503": {
-            "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.",
+            "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.\n\n**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -16841,6 +18608,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -16988,6 +18774,25 @@
           },
           "429": {
             "description": "**RATE_LIMITED**: The API key or the client address sent more than RATE_LIMIT_MAX requests in a minute; wait the seconds in the Retry-After header.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -17153,6 +18958,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -17329,6 +19153,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -17467,6 +19310,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -17590,6 +19452,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -17753,6 +19634,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -17885,6 +19785,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -18010,6 +19929,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -18154,6 +20092,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -18283,6 +20240,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -18429,6 +20405,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -18554,6 +20549,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -18689,6 +20703,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -18884,7 +20917,7 @@
             }
           },
           "503": {
-            "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.\n\n**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.",
+            "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.\n\n**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.\n\n**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -19033,6 +21066,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -19148,6 +21200,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -19290,6 +21361,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -19412,6 +21502,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -19527,6 +21636,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -19678,6 +21806,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -19822,6 +21969,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -19959,6 +22125,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -20087,6 +22272,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -20265,6 +22469,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -20397,6 +22620,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -20515,6 +22757,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -20647,6 +22908,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -20764,6 +23044,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -20919,7 +23218,7 @@
             }
           },
           "503": {
-            "description": "**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.",
+            "description": "**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.\n\n**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -21038,6 +23337,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -21168,6 +23486,25 @@
           },
           "500": {
             "description": "**INTERNAL**: Unexpected failure of the gateway; the message is hidden in production.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -21323,6 +23660,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -21471,6 +23827,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -21587,6 +23962,25 @@
           },
           "502": {
             "description": "**WHATSAPP_ERROR**: WhatsApp Web failed to carry out the operation. `details.kind: \"mapping\"` marks the case where the operation ran but the gateway could not read its answer (a send made through the send queue ends as `UNKNOWN_OUTCOME` in that case).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -21731,6 +24125,25 @@
           },
           "500": {
             "description": "**INTERNAL**: Unexpected failure of the gateway; the message is hidden in production.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -21885,7 +24298,7 @@
             }
           },
           "503": {
-            "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.",
+            "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.\n\n**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -22011,6 +24424,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -22118,6 +24550,25 @@
           },
           "500": {
             "description": "**INTERNAL**: Unexpected failure of the gateway; the message is hidden in production.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -22252,6 +24703,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -22316,6 +24786,25 @@
           },
           "429": {
             "description": "**RATE_LIMITED**: The API key or the client address sent more than RATE_LIMIT_MAX requests in a minute; wait the seconds in the Retry-After header.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -22426,6 +24915,25 @@
           },
           "429": {
             "description": "**RATE_LIMITED**: The API key or the client address sent more than RATE_LIMIT_MAX requests in a minute; wait the seconds in the Retry-After header.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -22573,6 +25081,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -22645,6 +25172,25 @@
           },
           "429": {
             "description": "**RATE_LIMITED**: The API key or the client address sent more than RATE_LIMIT_MAX requests in a minute; wait the seconds in the Retry-After header.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -22766,6 +25312,25 @@
           },
           "429": {
             "description": "**RATE_LIMITED**: The API key or the client address sent more than RATE_LIMIT_MAX requests in a minute; wait the seconds in the Retry-After header.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -22904,7 +25469,7 @@
             }
           },
           "503": {
-            "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.",
+            "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.\n\n**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -23072,6 +25637,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -23175,7 +25759,7 @@
             }
           },
           "503": {
-            "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.",
+            "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.\n\n**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -23315,7 +25899,7 @@
             }
           },
           "503": {
-            "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.",
+            "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.\n\n**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -23459,6 +26043,25 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -23548,6 +26151,25 @@
           },
           "429": {
             "description": "**RATE_LIMITED**: The API key or the client address sent more than RATE_LIMIT_MAX requests in a minute; wait the seconds in the Retry-After header.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -23662,6 +26284,25 @@
           },
           "429": {
             "description": "**RATE_LIMITED**: The API key or the client address sent more than RATE_LIMIT_MAX requests in a minute; wait the seconds in the Retry-After header.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -24953,7 +27594,7 @@
             }
           },
           "503": {
-            "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.\n\n**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.",
+            "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.\n\n**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.\n\n**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -33630,6 +36271,7 @@
                   "QUEUE_UNAVAILABLE",
                   "PREPARATION_TIMEOUT",
                   "DATABASE_UNAVAILABLE",
+                  "SHUTTING_DOWN",
                   "PAYLOAD_TOO_LARGE",
                   "MEDIA_FETCH_FAILED",
                   "NUMBER_NOT_ON_WHATSAPP",
@@ -34216,6 +36858,7 @@
                   "QUEUE_UNAVAILABLE",
                   "PREPARATION_TIMEOUT",
                   "DATABASE_UNAVAILABLE",
+                  "SHUTTING_DOWN",
                   "PAYLOAD_TOO_LARGE",
                   "MEDIA_FETCH_FAILED",
                   "NUMBER_NOT_ON_WHATSAPP",
@@ -39611,6 +42254,7 @@
                   "QUEUE_UNAVAILABLE",
                   "PREPARATION_TIMEOUT",
                   "DATABASE_UNAVAILABLE",
+                  "SHUTTING_DOWN",
                   "PAYLOAD_TOO_LARGE",
                   "MEDIA_FETCH_FAILED",
                   "NUMBER_NOT_ON_WHATSAPP",

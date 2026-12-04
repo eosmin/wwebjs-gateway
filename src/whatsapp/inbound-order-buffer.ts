@@ -36,10 +36,20 @@ export interface OrderBufferPorts<F> {
   releaseFollowers(chatId: string, followers: F[]): Promise<void>
 }
 
+// What `close` drops: the events about a held message that no release was given. `handed` says the
+// message itself already went to a release.
+export interface DroppedEntry<F> {
+  message: MessageDto
+  handed: boolean
+  followers: F[]
+}
+
 interface Entry<F> {
   message: MessageDto
   arrivedAt: number
   followers: F[]
+  // How many of the followers a release was given; undefined while the message was given to none
+  handed?: number
 }
 
 interface ChatBuffer<F> {
@@ -169,13 +179,19 @@ export class InboundOrderBuffer<F> {
 
   // Drops everything held without publishing. Those messages stay stored with `emittedAt` null,
   // and the pipeline feeds them back on the next `ready`.
-  close(): void {
+  close(): DroppedEntry<F>[] {
     this.closed = true
     for (const state of this.chats.values()) {
       if (state.open) this.clearTimers(state.open)
     }
+    const dropped = [...this.held.values()].map(entry => ({
+      message: entry.message,
+      handed: entry.handed !== undefined,
+      followers: entry.followers.slice(entry.handed ?? 0)
+    }))
     this.chats.clear()
     this.held.clear()
+    return dropped
   }
 
   private isLate(message: MessageDto): boolean {
@@ -241,6 +257,7 @@ export class InboundOrderBuffer<F> {
     const delivered = new Map<Entry<F>, number>()
     const items = sorted.map<ReleasedItem<F>>(({ entry, arrival }, position) => {
       delivered.set(entry, entry.followers.length)
+      entry.handed = entry.followers.length
       return {
         message: {
           ...entry.message,
@@ -291,6 +308,7 @@ export class InboundOrderBuffer<F> {
         const from = delivered.get(entry) ?? 0
         late.push(...entry.followers.slice(from))
         delivered.set(entry, entry.followers.length)
+        entry.handed = entry.followers.length
       }
       if (late.length === 0) {
         // Same turn as the check: a later `holdBehind` must find the message gone, not attach to it

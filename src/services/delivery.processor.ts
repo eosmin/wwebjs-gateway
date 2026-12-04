@@ -4,7 +4,7 @@ import { Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } f
 import { type Job, DelayedError, UnrecoverableError, Worker } from 'bullmq'
 
 import { NotFoundError, ValidationError } from '../common/errors.js'
-import { signWebhook } from '../common/lib/crypto.js'
+import { signWebhook, signWebhookV2 } from '../common/lib/crypto.js'
 import { LogThrottle } from '../common/lib/log-throttle.js'
 import { readPackageInfo } from '../common/lib/package-info.js'
 import { RequestFailedError, postToPublicUrl } from '../common/lib/public-post.js'
@@ -34,8 +34,8 @@ import {
   DeliveryJobData,
   type DeliveryOutcome
 } from './delivery-queue.service.js'
-import { REDACTED_EVENTS } from './webhook-payload.js'
-import { WebhookService } from './webhook.service.js'
+import { REDACTED_EVENTS, payloadOptions, shapeForWebhook } from './webhook-payload.js'
+import { WebhookService, receivesEvent } from './webhook.service.js'
 
 // The attempt failed and BullMQ should try again (or, on the last one, give the job up). Its
 // message is what the row keeps as `lastError`, so it is written to be shown.
@@ -53,7 +53,10 @@ const MIN_LOCK_MS = 30_000
 // The lock covers the address check (5 s), the request and the write of the row, and BullMQ renews
 // it while the job runs; this is the margin before a job counts as stalled
 const LOCK_MARGIN_MS = 20_000
-const CLOSE_TIMEOUT_MS = 30_000
+// Short: an attempt cut here stalls and is made again (at least once), and the shutdown has 30 s in all
+const CLOSE_TIMEOUT_MS = 3000
+// So an attempt cut by more than one deploy is made again instead of ending as a dead letter
+const MAX_STALLS = 5
 const PING_EVENT = 'ping'
 // The write of an attempt is tried this many times in all, with a jittered pause between them (up to
 // 100 ms, doubling to 1.6 s: about 3 s of pauses at most). A database that hangs instead of failing
@@ -81,6 +84,7 @@ const MOVE_BACKOFF_MAX_MS = 4000
 
 const DISABLED = 'The webhook is disabled'
 const NO_CREDENTIAL = 'The event is stored without its credential and cannot be sent again'
+const NOT_SUBSCRIBED = 'The webhook no longer receives this event'
 const NOT_COMPLETED = 'The delivery could not be completed'
 const EXPIRED_CREDENTIAL = 'The credential expired while the database was down'
 
@@ -142,6 +146,7 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
     const worker = new Worker(DELIVERY_QUEUE_NAME, (job, token) => this.process(job, token), {
       connection: this.redis.client,
       concurrency: this.config.WEBHOOK_WORKER_CONCURRENCY,
+      maxStalledCount: MAX_STALLS,
       lockDuration: Math.max(MIN_LOCK_MS, this.config.WEBHOOK_TIMEOUT_MS + LOCK_MARGIN_MS)
     })
     // Backstop for what the attempt itself could not record (the database was down, the job stalled
@@ -158,6 +163,11 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
 
   // Before Redis closes. close() waits for the attempts in hand; one stuck must not hold the shutdown.
   async onModuleDestroy(): Promise<void> {
+    await this.stop()
+  }
+
+  // The shutdown calls it beside the other consumers; a second call does nothing
+  async stop(): Promise<void> {
     this.closing = true
     const worker = this.worker
     this.worker = undefined
@@ -257,6 +267,12 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
       await this.giveUp(deliveryId, DISABLED)
       return 'dropped'
     }
+    // Nor an event it stopped naming since the dispatch. This is what keeps a queued `qr` or `code`
+    // from a URL set by a key that may only change a webhook once it no longer names them
+    if (envelope.event !== PING_EVENT && !receivesEvent(webhook, envelope.event)) {
+      await this.giveUp(deliveryId, NOT_SUBSCRIBED)
+      return 'dropped'
+    }
     if (carriesRedactedCredential(envelope.event, envelope.data)) {
       await this.giveUp(deliveryId, NO_CREDENTIAL)
       return 'dropped'
@@ -303,9 +319,17 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
     deliveryId: string,
     envelope: DeliveryJobData['envelope']
   ): Promise<SendOutcome> {
-    // The body is built once: the bytes that are signed are the bytes that are sent
-    const body = JSON.stringify(envelope)
+    // The job and the stored copy were shaped at dispatch: `raw` and the media the webhook has given
+    // up since then must not go out in a retry. The body is built once: the bytes that are signed are
+    // the bytes that are sent
+    const body = JSON.stringify(shapeForWebhook(envelope, payloadOptions(webhook, this.config)))
     const timestamp = Math.floor(Date.now() / 1000)
+    const signed = {
+      timestamp: String(timestamp),
+      deliveryId,
+      event: envelope.event,
+      seq: String(envelope.seq)
+    }
     const startedAt = performance.now()
     try {
       const { statusCode } = await postToPublicUrl(webhook.url, {
@@ -313,11 +337,12 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
         headers: {
           'content-type': 'application/json',
           'user-agent': this.userAgent,
-          'x-gateway-event': envelope.event,
-          'x-gateway-delivery': deliveryId,
-          'x-gateway-seq': String(envelope.seq),
-          'x-gateway-timestamp': String(timestamp),
-          'x-gateway-signature': signWebhook(webhook.secret, timestamp, body)
+          'x-gateway-event': signed.event,
+          'x-gateway-delivery': signed.deliveryId,
+          'x-gateway-seq': signed.seq,
+          'x-gateway-timestamp': signed.timestamp,
+          'x-gateway-signature': signWebhook(webhook.secret, timestamp, body),
+          'x-gateway-signature-v2': signWebhookV2(webhook.secret, signed, body)
         },
         body,
         timeoutMs: this.config.WEBHOOK_TIMEOUT_MS

@@ -193,7 +193,7 @@ rules, because it becomes the squash commit.
 | `lint-and-types`    | Prettier check, commitlint over the commits and the title, the validators, lint, type-check and `pnpm build` | `pnpm validate:all` and `pnpm build`          |
 | `unit-tests`        | `pnpm test:cov`, with the docs and parity specs                                                 | `pnpm test:cov`                               |
 | `integration-tests` | Migrates an empty database, runs `pnpm test:integration:cov`, boots the built service and probes it with `scripts/smoke-http.ts`, then runs every rollback | `pnpm infra:up`, `pnpm db:migrate`, `pnpm test:integration:cov` |
-| `security-scan`     | Scans the whole Git history with gitleaks, builds the image, starts it in production mode with a read-only root and no capabilities, probes it, starts its browser, checks its init and its stop on `SIGTERM`, then scans it with Trivy (critical and high vulnerabilities that have a fix fail the job) | `docker build .` and `gitleaks git`           |
+| `security-scan`     | Scans the whole Git history with gitleaks, builds the image, starts it in production mode with a read-only root and no capabilities, probes it, starts its browser, checks its init and its stop on `SIGTERM`, scans it with Trivy (critical and high vulnerabilities that have a fix fail the job), then brings both compose files up with it (`scripts/smoke-compose.sh`) | `docker build .` and `gitleaks git`           |
 
 Two scheduled workflows are not required checks: `wwebjs release watch` and `WhatsApp Web build
 watch` ([upgrading](upgrading.md), [operations](operations.md)).
