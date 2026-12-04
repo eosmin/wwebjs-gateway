@@ -1,4 +1,4 @@
-# ADR 0028: the unpublished messages are recovered a page at a time
+# ADR 0029: the unpublished messages are recovered a page at a time
 
 Status: Accepted (2026-12-04)
 

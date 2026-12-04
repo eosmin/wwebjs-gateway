@@ -167,7 +167,8 @@ internal link is broken or when a guide is missing from this list.
 - [ADR 0025](docs/adr/0025-bound-the-send-queue-in-bytes.md): the send queue is bounded in bytes and a job that ended keeps no file.
 - [ADR 0026](docs/adr/0026-spend-the-send-budgets-once-per-job.md): a send spends the budgets of the policy once, not once per try.
 - [ADR 0027](docs/adr/0027-user-supplied-urls-and-media-before-production.md): user-supplied URLs get a connection of their own, the private allowlists a maximum width, and a PDF is a download.
-- [ADR 0028](docs/adr/0028-recover-unpublished-messages-a-page-at-a-time.md): the unpublished messages are recovered a page at a time, and a chat's new messages wait behind them.
+- [ADR 0028](docs/adr/0028-the-container-is-the-boundary-of-the-browser.md): the container is the boundary of the browser, which runs without its sandbox.
+- [ADR 0029](docs/adr/0029-recover-unpublished-messages-a-page-at-a-time.md): the unpublished messages are recovered a page at a time, and a chat's new messages wait behind them.
 
 ## Repository settings
 
