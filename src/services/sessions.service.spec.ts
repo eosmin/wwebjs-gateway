@@ -67,7 +67,8 @@ describe('SessionsService', () => {
     status: jest.fn(),
     qr: jest.fn(),
     requireReady: jest.fn(),
-    requireLinking: jest.fn()
+    requireLinking: jest.fn(),
+    superseded: jest.fn()
   }
   const auth = { invalidateSession: jest.fn() }
   const webhooks = { invalidate: jest.fn() }
@@ -150,6 +151,8 @@ describe('SessionsService', () => {
 
       expect(repository.mergeSettings).not.toHaveBeenCalled()
       expect(repository.update).toHaveBeenCalledWith('main', { autoStart: false })
+      // A failed write of the manager that still waits must not undo this one later
+      expect(manager.superseded).toHaveBeenCalledWith('main', { autoStart: false })
     })
 
     it.each([

@@ -85,6 +85,7 @@ export class SessionsService {
       Object.keys(patch).length > 0
         ? await this.sessions.update(id, patch)
         : await this.sessions.findById(id)
+    if (Object.keys(patch).length > 0) this.manager.superseded(id, patch)
     if (updated === null) throw sessionNotFound(id)
     return toSessionDto(updated)
   }

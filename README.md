@@ -172,6 +172,7 @@ internal link is broken or when a guide is missing from this list.
 - [ADR 0027](docs/adr/0027-user-supplied-urls-and-media-before-production.md): user-supplied URLs get a connection of their own, the private allowlists a maximum width, and a PDF is a download.
 - [ADR 0028](docs/adr/0028-the-container-is-the-boundary-of-the-browser.md): the container is the boundary of the browser, which runs without its sandbox.
 - [ADR 0029](docs/adr/0029-recover-unpublished-messages-a-page-at-a-time.md): the unpublished messages are recovered a page at a time, and a chat's new messages wait behind them.
+- [ADR 0030](docs/adr/0030-a-failed-write-of-a-session-is-not-forgotten.md): what a failed write of a session leaves undone is retried, and a new session never inherits it
 
 ## Repository settings
 

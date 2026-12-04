@@ -60,13 +60,14 @@ export class SessionsController {
     scope: 'admin',
     summary: 'Create a session',
     description:
-      'Registers the session as `created`; nothing runs until it is started. Fails when the id exists or MAX_SESSIONS sessions are running.',
+      'Registers the session as `created`; nothing runs until it is started. Fails when the id exists or MAX_SESSIONS sessions are running. What a deleted session with the same id may have left in Redis is discarded first; while that cannot be done the session is not created (QUEUE_UNAVAILABLE). The prefix `probe-` is reserved.',
     errors: [
       'VALIDATION_ERROR',
       'UNAUTHORIZED',
       'INSUFFICIENT_SCOPE',
       'SESSION_ALREADY_EXISTS',
-      'MAX_SESSIONS_REACHED'
+      'MAX_SESSIONS_REACHED',
+      'QUEUE_UNAVAILABLE'
     ],
     examples: {
       request: { id: 'support-line', name: 'Support line' },
@@ -142,7 +143,7 @@ export class SessionsController {
     scope: 'manage',
     summary: 'Delete a session',
     description:
-      'Logs the account out when it is running, then deletes the session with its API keys, webhooks, inbound hooks and stored messages. That cannot be undone. A saved login that the logout did not remove is not left where a session created again with the same id would find it: it is moved to the quarantine folder, and deleted for good after SESSION_AUTH_QUARANTINE_TTL_DAYS. If it cannot be moved the session is not deleted (INTERNAL).',
+      'Logs the account out when it is running, then deletes the session with its API keys, webhooks, inbound hooks and stored messages. That cannot be undone. A saved login that the logout did not remove is not left where a session created again with the same id would find it: it is moved to the quarantine folder, and deleted for good after SESSION_AUTH_QUARANTINE_TTL_DAYS. If it cannot be moved the session is not deleted (INTERNAL). Once the session is deleted the call succeeds even when Redis does not answer: its queued messages and counters are discarded as soon as it does; a gateway that restarts before that keeps them until a session with the id is created.',
     errors: [
       'VALIDATION_ERROR',
       'UNAUTHORIZED',
@@ -190,8 +191,15 @@ export class SessionsController {
     scope: 'manage',
     summary: 'Stop a session',
     description:
-      'Closes the browser without logging out, so the next start needs no QR code. The session stops starting at boot until it is started again.',
-    errors: ['VALIDATION_ERROR', 'UNAUTHORIZED', 'FORBIDDEN', 'INSUFFICIENT_SCOPE', 'NOT_FOUND'],
+      'Closes the browser without logging out, so the next start needs no QR code. The session stops starting at boot until it is started again. DATABASE_UNAVAILABLE: the browser is closed but that could not be saved; the gateway keeps trying, repeat the call to confirm.',
+    errors: [
+      'VALIDATION_ERROR',
+      'UNAUTHORIZED',
+      'FORBIDDEN',
+      'INSUFFICIENT_SCOPE',
+      'NOT_FOUND',
+      'DATABASE_UNAVAILABLE'
+    ],
     examples: {
       request: null,
       response: { ...SESSION_EXAMPLE, status: 'stopped', autoStart: false }
@@ -233,8 +241,15 @@ export class SessionsController {
     scope: 'manage',
     summary: 'Log a session out',
     description:
-      'Unlinks the account from this device. The session goes back to `created` and needs a new QR code to be started.',
-    errors: ['VALIDATION_ERROR', 'UNAUTHORIZED', 'FORBIDDEN', 'INSUFFICIENT_SCOPE', 'NOT_FOUND'],
+      'Unlinks the account from this device. The session goes back to `created` and needs a new QR code to be started. DATABASE_UNAVAILABLE: the account is unlinked but that could not be saved; the gateway keeps trying, repeat the call to confirm.',
+    errors: [
+      'VALIDATION_ERROR',
+      'UNAUTHORIZED',
+      'FORBIDDEN',
+      'INSUFFICIENT_SCOPE',
+      'NOT_FOUND',
+      'DATABASE_UNAVAILABLE'
+    ],
     examples: {
       request: null,
       response: { ...SESSION_EXAMPLE, status: 'created', phoneNumber: null, autoStart: false }

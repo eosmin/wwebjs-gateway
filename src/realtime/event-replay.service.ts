@@ -9,6 +9,7 @@ import { MetricsService } from '../infra/metrics/metrics.service.js'
 import { RedisService } from '../infra/redis/redis.service.js'
 import { CREDENTIAL_EVENTS, type EventEnvelope } from '../types/events.js'
 import { ALL_EVENTS, EventBusService } from '../whatsapp/event-bus.service.js'
+import { streamKey } from '../whatsapp/event-pipeline.keys.js'
 
 const REDIS_TIMEOUT_MS = 2000
 // A hard bound on the size of one kept event: Redis holds it whole, and a socket re-sends it whole
@@ -266,8 +267,6 @@ export class EventReplayService implements OnModuleInit, OnModuleDestroy {
     )
   }
 }
-
-export const streamKey = (sessionId: string): string => `events:${sessionId}`
 
 // `1042-0` -> `1043-0`: the first id after one
 function nextId(id: string): string {

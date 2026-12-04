@@ -62,6 +62,7 @@ describe('send queue (integration)', () => {
   let idempotency: {
     complete: jest.Mock<Promise<boolean>>
     fail: jest.Mock<Promise<boolean>>
+    deleteBySession: jest.Mock<Promise<number>>
   }
   const open: { service: SendQueueService; redis: RedisService }[] = []
 
@@ -96,7 +97,7 @@ describe('send queue (integration)', () => {
         if (!ready) throw new ConflictError('SESSION_NOT_READY', 'not ready')
         return client
       },
-      onRemoved: jest.fn((listener: (id: string) => Promise<void>) => {
+      onDiscard: jest.fn((listener: (id: string) => Promise<void>) => {
         removed = listener
         return () => undefined
       })
@@ -192,7 +193,8 @@ describe('send queue (integration)', () => {
     published = []
     idempotency = {
       complete: jest.fn<Promise<boolean>, []>().mockResolvedValue(true),
-      fail: jest.fn<Promise<boolean>, []>().mockResolvedValue(true)
+      fail: jest.fn<Promise<boolean>, []>().mockResolvedValue(true),
+      deleteBySession: jest.fn<Promise<number>, [string]>().mockResolvedValue(0)
     }
     policy = {
       admit: jest.fn<Promise<PolicyDecision>, []>().mockResolvedValue(ALLOW),
@@ -1018,6 +1020,94 @@ describe('send queue (integration)', () => {
       await removed?.('no-such-lane')
       await expect(service.status(sessionId, randomUUID())).rejects.toBeInstanceOf(NotFoundError)
     })
+  })
+
+  describe('what a deleted session leaves behind', () => {
+    // The blocking connection of a worker lived on until the process stopped
+    it('ends the connection the worker of the session duplicated', async () => {
+      const release = jest.spyOn(RedisService.prototype, 'release')
+      try {
+        const service = await boot()
+        await service.submit(text('before the delete'))
+        await until(() => sentBodies().includes('before the delete'))
+
+        await removed?.(sessionId)
+
+        expect(release).toHaveBeenCalled()
+        const [connection] = release.mock.calls[0] ?? []
+        await until(() => connection?.status === 'end')
+      } finally {
+        release.mockRestore()
+      }
+    })
+
+    // The idempotency keys of the old account must not answer the sends of the new one
+    it('deletes the idempotency keys of the session', async () => {
+      await boot()
+
+      await removed?.(sessionId)
+
+      expect(idempotency.deleteBySession).toHaveBeenCalledWith(sessionId)
+    })
+
+    // A lane that was opening when Redis froze: its wait has no end of its own
+    it('does not hang on a lane that is still opening, and closes it when it opens', async () => {
+      const release = jest.spyOn(RedisService.prototype, 'release')
+      const service = await boot()
+      let open: () => void = () => undefined
+      // After the boot, which opens the lanes of the sessions there are
+      const resume = jest.spyOn(Queue.prototype, 'resume').mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            open = resolve
+          })
+      )
+      try {
+        const late = `late-${sessionId}`
+        const sent = service
+          .submit({ ...text('never answered'), sessionId: late })
+          .catch((error: unknown) => error)
+        await until(() => resume.mock.calls.length > 0)
+
+        await expect(removed?.(late)).rejects.toThrow(/timed out/)
+
+        open()
+        // The send gave up with its own bound and queued nothing
+        await expect(sent).resolves.toMatchObject({ code: 'QUEUE_UNAVAILABLE' })
+        await until(() => release.mock.calls.length > 0)
+        await expect(removed?.(late)).resolves.toBeUndefined()
+      } finally {
+        open()
+        resume.mockRestore()
+        release.mockRestore()
+      }
+    }, 60_000)
+
+    // A discard that Redis did not answer is still on its way: a second one, or a new session with
+    // the id, has to wait for it, or it would take jobs added after it
+    it('does not report an id as discarded while an earlier discard is still pending', async () => {
+      await boot()
+      let finish: () => void = () => undefined
+      const obliterate = jest.spyOn(Queue.prototype, 'obliterate').mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            finish = resolve
+          })
+      )
+      try {
+        await expect(removed?.('frozen-lane')).rejects.toThrow(/timed out/)
+        await expect(removed?.('frozen-lane')).rejects.toThrow(/timed out/)
+        expect(obliterate).toHaveBeenCalledTimes(1)
+
+        finish()
+
+        await expect(removed?.('frozen-lane')).resolves.toBeUndefined()
+        expect(obliterate).toHaveBeenCalledTimes(2)
+      } finally {
+        finish()
+        obliterate.mockRestore()
+      }
+    }, 60_000)
   })
 
   describe('the circuit breaker', () => {

@@ -408,26 +408,33 @@ describe('Redis restart under the queues (chaos)', () => {
     }, 60_000)
 
     // Last: it deletes the session the tests above send through, which by now has a send queue
-    it('ends the delete of a session while Redis is frozen', async () => {
+    it('deletes a session while Redis is frozen, and discards its data before the id is used again', async () => {
       const { sessionId } = running()
       expect((await running().send(`before-delete-${randomUUID()}`)).statusCode).toBe(201)
+      const create = (): Promise<Awaited<ReturnType<ChaosGateway['call']>>> =>
+        running().call('POST', '/v1/sessions', { id: sessionId })
+      const answerOf = (response: Awaited<ReturnType<ChaosGateway['call']>>) => ({
+        status: response.statusCode,
+        code: response.json<{ error?: { code?: string } }>().error?.code
+      })
 
       await redis.pause()
-      let answer: Awaited<ReturnType<ChaosGateway['call']>>
       try {
         // The close of the send worker has its own bound (15 s), then the discard of the queue and the
-        // policy state: far below the HTTP backstop, which is all that ended it before
-        answer = await within(45_000, running().call('DELETE', `/v1/sessions/${sessionId}`))
+        // policy state: far below the HTTP backstop. The row is gone, so the delete happened
+        const removed = await within(45_000, running().call('DELETE', `/v1/sessions/${sessionId}`))
+        expect(removed.statusCode).toBe(204)
+        expect((await running().call('GET', `/v1/sessions/${sessionId}`)).statusCode).toBe(404)
+        // The discard is still on its way: a session with the id must not exist yet
+        expect(answerOf(await within(45_000, create()))).toEqual({
+          status: 503,
+          code: 'QUEUE_UNAVAILABLE'
+        })
       } finally {
         await redis.unpause()
       }
 
-      // The queue and the policy state could not be dropped in time and the caller is told; the session is gone
-      expect({
-        status: answer.statusCode,
-        code: answer.json<{ error?: { code?: string } }>().error?.code
-      }).toEqual({ status: 504, code: 'WHATSAPP_TIMEOUT' })
-      expect((await running().call('GET', `/v1/sessions/${sessionId}`)).statusCode).toBe(404)
-    }, 90_000)
+      await eventually(async () => (await create()).statusCode === 201)
+    }, 150_000)
   })
 })
