@@ -1,7 +1,6 @@
 import { execFile } from 'node:child_process'
 import {
   chmodSync,
-  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -10,6 +9,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync
 } from 'node:fs'
@@ -26,6 +26,7 @@ const RECIPIENT = '0123456789ABCDEF0123456789ABCDEF01234567'
 const NO_LOG = '-f deploy/no-container-log.yml'
 const GATEWAY_STATE = 'ps --status running --status restarting --status paused --quiet api'
 
+let fakeBin: string
 let base: string
 let checkout: string
 let backups: string
@@ -37,15 +38,16 @@ const calls = (): string[] =>
 const callIndex = (part: string): number => calls().findIndex(call => call.includes(part))
 
 function executable(name: string, body: string): void {
-  writeFileSync(at('bin', name), `#!/bin/sh\n${body}\n`)
-  chmodSync(at('bin', name), 0o755)
+  writeFileSync(join(fakeBin, name), `#!/bin/sh\n${body}\n`)
+  chmodSync(join(fakeBin, name), 0o755)
 }
 
-// `running` is the gateway; a file named after a step makes that step fail
+// `running` is the gateway; a file named after a step makes that step fail. FAKE_BASE is the folder of
+// the test that runs
 function fakes(): void {
   executable(
     'docker',
-    `base='${base}'
+    `base="$FAKE_BASE"
 echo "$*" >> "$base/calls"
 env | grep -E '^(APT_CACHE_BUST|ADMIN_API_KEY|POSTGRES_PASSWORD|API_PORT|DATA_MIN_FREE_MB|COMPOSE_PROJECT_NAME)=' > "$base/environment"
 case "$*" in
@@ -66,7 +68,7 @@ exit 0`
   )
   executable(
     'gpg',
-    `base='${base}'
+    `base="$FAKE_BASE"
 echo "gpg $*" >> "$base/calls"
 for last; do :; done
 case "$*" in
@@ -77,24 +79,34 @@ esac`
   )
   executable(
     'rsync',
-    `echo "rsync $*" >> '${at('calls')}'
-[ -e '${at('rsync-fails')}' ] && exit 12
+    `echo "rsync $*" >> "$FAKE_BASE/calls"
+[ -e "$FAKE_BASE/rsync-fails" ] && exit 12
 exit 0`
   )
 }
+
+// macOS checks every new executable the first time it runs, one at a time for the whole machine: with
+// fakes and copies of the scripts made again for each test, the spec outlasted the timeout of Jest on a
+// loaded laptop. So the fakes are written once, and the scripts of a checkout are links to the real ones
+beforeAll(() => {
+  fakeBin = mkdtempSync(join(tmpdir(), 'deploy-fakes-'))
+  fakes()
+})
+
+afterAll(() => {
+  rmSync(fakeBin, { recursive: true, force: true })
+})
 
 beforeEach(() => {
   base = realpathSync(mkdtempSync(join(tmpdir(), 'deploy-scripts-')))
   checkout = at('checkout')
   backups = at('backups')
-  mkdirSync(at('bin'))
   mkdirSync(join(checkout, 'deploy'), { recursive: true })
+  // A script finds its checkout from the path it is run by, so a link answers for this one
   for (const script of SCRIPTS) {
-    copyFileSync(join(process.cwd(), 'deploy', script), join(checkout, 'deploy', script))
-    chmodSync(join(checkout, 'deploy', script), 0o755)
+    symlinkSync(join(process.cwd(), 'deploy', script), join(checkout, 'deploy', script))
   }
   writeFileSync(join(checkout, '.env.production.local'), 'REDIS_MAXMEMORY=1gb\n')
-  fakes()
   flag('running')
 })
 
@@ -113,7 +125,8 @@ function run(
   variables: Record<string, string> = {}
 ): Promise<Result> {
   const environment = {
-    PATH: `${at('bin')}:${processEnv['PATH'] ?? ''}`,
+    PATH: `${fakeBin}:${processEnv['PATH'] ?? ''}`,
+    FAKE_BASE: base,
     BACKUP_DIR: backups,
     BACKUP_GPG_RECIPIENT: RECIPIENT,
     ...variables
