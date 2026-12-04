@@ -1,0 +1,8 @@
+# Merged on top of docker-compose.prod.yml for the one-off containers of deploy/backup-sessions.sh and
+# deploy/restore-sessions.sh. They stream the saved logins through their input and output, and Docker
+# writes the output of a container to its log, also when somebody is attached to it: unencrypted, on the
+# disk of the server.
+services:
+  api:
+    logging: !override
+      driver: none

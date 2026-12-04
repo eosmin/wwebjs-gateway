@@ -53,6 +53,29 @@ export function signWebhook(secret: string, timestamp: number, rawBody: string):
   return `sha256=${createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex')}`
 }
 
+// The values of the headers of a delivery, exactly as they are sent
+export interface SignedDeliveryHeaders {
+  timestamp: string
+  deliveryId: string
+  event: string
+  seq: string
+}
+
+// X-Gateway-Signature-V2 value: sha256=<hex HMAC-SHA256(secret,
+// "v2\n" + timestamp + "\n" + delivery + "\n" + event + "\n" + seq + "\n" + rawBody)>. A header value
+// cannot hold a line break, so no two sets of values give the same signed text, and the `v2` line
+// keeps it apart from the first signature, whose text starts with the timestamp.
+export function signWebhookV2(
+  secret: string,
+  headers: SignedDeliveryHeaders,
+  rawBody: string
+): string {
+  if (secret === '') throw new RangeError('A webhook secret must not be empty')
+  const { timestamp, deliveryId, event, seq } = headers
+  const signed = ['v2', timestamp, deliveryId, event, seq, rawBody].join('\n')
+  return `sha256=${createHmac('sha256', secret).update(signed).digest('hex')}`
+}
+
 export const WEBHOOK_SECRET_PREFIX = 'whsec_'
 
 // Unlike an API key, the secret is kept in clear: it signs every delivery. It is shown on creation

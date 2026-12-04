@@ -27,9 +27,20 @@ export function verifySignature(
   rawBody: string,
   options: VerifyOptions
 ): SignatureResult {
+  // The second signature only: a receiver that also took the first one would accept a request whose
+  // `X-Gateway-Delivery`, `Event` or `Seq` were changed on the way
   const timestampHeader = headers['x-gateway-timestamp']
-  const signatureHeader = headers['x-gateway-signature']
-  if (typeof timestampHeader !== 'string' || typeof signatureHeader !== 'string') {
+  const deliveryHeader = headers['x-gateway-delivery']
+  const eventHeader = headers['x-gateway-event']
+  const seqHeader = headers['x-gateway-seq']
+  const signatureHeader = headers['x-gateway-signature-v2']
+  if (
+    typeof timestampHeader !== 'string' ||
+    typeof deliveryHeader !== 'string' ||
+    typeof eventHeader !== 'string' ||
+    typeof seqHeader !== 'string' ||
+    typeof signatureHeader !== 'string'
+  ) {
     return { ok: false, reason: 'missing header' }
   }
   const timestamp = Number(timestampHeader)
@@ -38,7 +49,8 @@ export function verifySignature(
     return { ok: false, reason: 'timestamp outside the tolerance' }
   }
   if (!signatureHeader.startsWith('sha256=')) return { ok: false, reason: 'unknown scheme' }
-  const expected = createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest()
+  const signed = ['v2', timestampHeader, deliveryHeader, eventHeader, seqHeader, rawBody].join('\n')
+  const expected = createHmac('sha256', secret).update(signed).digest()
   const given = Buffer.from(signatureHeader.slice('sha256='.length), 'hex')
   // timingSafeEqual throws on different lengths, which already tells nothing about the content
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) {

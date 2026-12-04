@@ -60,7 +60,7 @@ shutdown does not: for an incoming message it keeps back, it writes them to Redi
 (`parked:<session>:<message id>`, a list that expires after seven days; it holds message content), and the
 replay publishes them right behind their message, then removes the list. They are lost only if Redis
 cannot take the write, or if no `ready` comes within those seven days
-([ADR 0031](adr/0031-cap-the-shutdown-phases-and-park-late-events.md)).
+([ADR 0032](adr/0032-cap-the-shutdown-phases-and-park-late-events.md)).
 
 The same holds when publishing fails (Redis cannot assign a `seq`, or is not connected). The buffer never retries a batch: it cannot tell which messages were already published, and a retry would duplicate them. The pipeline stops the batch at the first failure, marks the messages that did go out, and replays the chat from the rows still unpublished, in order, after 5 seconds. Each new failure of the chat doubles the wait, up to 60 seconds, and a successful publish resets it. The replayed messages form a burst of their own; its `message_batch` also lists the messages of the original burst that had already gone out, so a bot that reads only batches sees the whole burst (this context lives in memory: after a restart the batch holds the recovered messages only). A batch whose summary alone fails is not replayed. Events about a held message (acks, edits, reactions, revokes) are not stored for replay: if publishing them fails, they are dropped and counted, and the message itself is not affected. Until the replay, newer messages of the chat can be published before the ones that failed, so consumers must sort by `sentAt`.
 

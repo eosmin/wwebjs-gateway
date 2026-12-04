@@ -1,14 +1,29 @@
 import { base64Padding } from '../common/lib/base64.js'
+import type { AppConfig } from '../config/env.schema.js'
+import type { Webhook } from '../database/models.js'
 import { REDACTED } from '../infra/logger/redaction.js'
 import { CREDENTIAL_EVENTS, type EventEnvelope, type WaEventName } from '../types/events.js'
 
 import type { DeliveryEnvelope } from './delivery-queue.service.js'
 
 export interface PayloadOptions {
-  // Whether the messages keep their sanitized `raw`: the webhook's own choice, or INCLUDE_RAW
+  // Whether the messages keep their sanitized `raw`
   includeRaw: boolean
   mediaMode: 'none' | 'reference' | 'inline'
   inlineMediaMaxBytes: number
+}
+
+// What a webhook takes now. With INCLUDE_RAW off nothing carries `raw`, whatever a webhook chose
+// while it was on; with it on, the webhook's own choice stands
+export function payloadOptions(
+  webhook: Pick<Webhook, 'includeRaw' | 'mediaMode'>,
+  config: Pick<AppConfig, 'INCLUDE_RAW' | 'WEBHOOK_INLINE_MEDIA_MAX_BYTES'>
+): PayloadOptions {
+  return {
+    includeRaw: config.INCLUDE_RAW && (webhook.includeRaw ?? true),
+    mediaMode: webhook.mediaMode,
+    inlineMediaMaxBytes: config.WEBHOOK_INLINE_MEDIA_MAX_BYTES
+  }
 }
 
 type Dict = Record<string, unknown>
@@ -67,10 +82,9 @@ function mapMessages(event: WaEventName, data: unknown, change: (message: Dict) 
       messages: data.messages.map((item: unknown) => (isDict(item) ? change(item) : item))
     }
   }
-  return (MESSAGE_PATHS[event] ?? []).reduce(
-    (current, path) => changeAt(current, path, change),
-    data
-  )
+  // A queued envelope names its event as free text: `constructor` must not find the one of Object
+  const paths = Object.hasOwn(MESSAGE_PATHS, event) ? (MESSAGE_PATHS[event] ?? []) : []
+  return paths.reduce((current, path) => changeAt(current, path, change), data)
 }
 
 function withoutKey(source: Dict, key: string): Dict {
@@ -134,13 +148,15 @@ const asJson = (data: unknown): DeliveryEnvelope['data'] => data as DeliveryEnve
 
 // The event as one webhook receives it: `raw` only when the webhook includes it, and the media as
 // its mode says. This never downloads: the bytes that were fetched for the event come in `inline`,
-// and a webhook takes them only in `inline` mode and within its limit.
+// and a webhook takes them only in `inline` mode and within its limit. It only takes away from what
+// it is given, so it is applied again to a queued delivery, with what the webhook says by then.
 export function shapeForWebhook(
-  event: EventEnvelope,
+  event: EventEnvelope | DeliveryEnvelope,
   options: PayloadOptions,
   inline?: ReadonlyMap<string, string>
 ): DeliveryEnvelope {
-  const data = mapMessages(event.event, event.data, message => {
+  // A queued envelope has a name and not the type of the catalog: an unknown one carries no message
+  const data = mapMessages(event.event as WaEventName, event.data, message => {
     const shaped = shapeMedia(withDownloadedBytes(message, inline), options)
     return options.includeRaw ? shaped : withoutKey(shaped, 'raw')
   })
