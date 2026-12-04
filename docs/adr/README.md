@@ -55,3 +55,4 @@ The other options and why each was not chosen.
 | [0023](0023-hold-events-whose-webhooks-cannot-be-read.md) | An event whose webhooks cannot be read is held in Redis |
 | [0024](0024-hold-incoming-messages-the-policy-cannot-see.md) | An incoming message the send policy cannot see is held in Redis |
 | [0025](0025-bound-the-send-queue-in-bytes.md) | The send queue is bounded in bytes and a job that ended keeps no file |
+| [0026](0026-spend-the-send-budgets-once-per-job.md) | A send spends the budgets of the policy once, not once per try |

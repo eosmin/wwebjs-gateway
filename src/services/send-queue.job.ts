@@ -30,6 +30,9 @@ export interface SendJobData {
   enqueuedAt: number
   // Milliseconds the job has already waited on the policy in earlier runs of the worker
   waitedMs?: number
+  // When the send policy spent its budgets for this job: its retries before the dispatch, also after
+  // a restart, do not spend them again
+  budgetSpentAt?: number
   // Set right before the call to WhatsApp. A job that is picked up again with it set may have been
   // sent already, so it ends as UNKNOWN_OUTCOME instead of going out twice.
   dispatchedAt?: number
@@ -39,7 +42,7 @@ export interface SendJobData {
 
 export type NewSendJob = Omit<
   SendJobData,
-  'enqueuedAt' | 'waitedMs' | 'dispatchedAt' | 'mediaDiscarded'
+  'enqueuedAt' | 'waitedMs' | 'budgetSpentAt' | 'dispatchedAt' | 'mediaDiscarded'
 >
 
 // The data of a job without the file it carries, for a job that ended: its answer is in the result,
@@ -53,6 +56,16 @@ export function withoutMedia(data: SendJobData): SendJobData | undefined {
     content: { ...content, media: { ...content.media, data: '' } },
     mediaDiscarded: true
   }
+}
+
+// The data of a job that ended, without what only a job that may still run needs: its file, and what
+// it paid to the budgets, so a retry by hand pays again. undefined: there is nothing to drop.
+export function endedData(data: SendJobData): SendJobData | undefined {
+  const rest = withoutMedia(data)
+  if (data.budgetSpentAt === undefined) return rest
+  const unpaid = { ...(rest ?? data) }
+  delete unpaid.budgetSpentAt
+  return unpaid
 }
 
 // The bytes the data of a job takes in Redis. The file is base64, one byte a character, so it is

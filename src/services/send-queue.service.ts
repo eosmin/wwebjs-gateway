@@ -30,7 +30,7 @@ import {
   outcomeToJson,
   sendTooLate,
   jobDataBytes,
-  withoutMedia
+  endedData
 } from './send-queue.job.js'
 import { SendJobDelayed, SendJobProcessor, SendJobYield } from './send-queue.processor.js'
 
@@ -753,6 +753,7 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
       result = await lane.processor.run(
         job.data,
         {
+          recordBudgetSpent: at => job.updateData({ ...job.data, budgetSpentAt: at }),
           markDispatched: async () => {
             // Set first: from the moment the mark may be in Redis the memory guard must see a send
             lane.dispatching = true
@@ -986,7 +987,7 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     const jobId = job.id ?? ''
     this.abandoned.delete(jobId)
     // At once and beside the rest: a slow database or bus must not keep the file in Redis
-    const dropped = this.guarded(lane, 'media discard', () => this.discardMedia(job))
+    const dropped = this.guarded(lane, 'job trim', () => this.trimEndedJob(job))
     lane.discards.add(dropped)
     await this.guarded(lane, 'idempotency', () => this.recordIdempotency(job.data, result.outcome))
     const waiter = this.waiters.get(jobId)
@@ -1000,10 +1001,10 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     await this.refreshDepth(lane)
   }
 
-  // BullMQ keeps a job that ended for hours: its file goes at once. Asked from Redis first, because a
-  // job that was not recorded as ended runs again and needs it
-  private async discardMedia(job: Job<SendJobData, SendJobResult>): Promise<void> {
-    const rest = withoutMedia(job.data)
+  // BullMQ keeps a job that ended for hours: what only a running job needs goes at once, its file
+  // above all. Asked from Redis first, because a job that was not recorded as ended runs again
+  private async trimEndedJob(job: Job<SendJobData, SendJobResult>): Promise<void> {
+    const rest = endedData(job.data)
     if (!rest) return
     const state = await job.getState()
     if (state === 'completed' || state === 'failed') await job.updateData(rest)

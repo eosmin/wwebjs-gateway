@@ -7,6 +7,8 @@ export class FakePolicyStateStore extends PolicyStateStore {
   readonly states = new Map<string, string>()
   readonly flags = new Set<string>()
   failing = false
+  // Only `save` fails: what is read still answers
+  failingSaves = false
   // Lowers the room for held opt-outs, to fill it in a test
   heldLimit: number | undefined
   private readonly held = new Map<string, Set<string>>()
@@ -64,6 +66,7 @@ export class FakePolicyStateStore extends PolicyStateStore {
 
   save(sessionId: string, state: PolicyState): Promise<void> {
     return this.run(() => {
+      if (this.failingSaves) throw new Error('store down')
       this.states.set(sessionId, JSON.stringify(state))
     })
   }

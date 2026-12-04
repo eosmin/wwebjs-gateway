@@ -11,7 +11,7 @@ The risk factors it targets are recipients who report or block, many first messa
 `SendPolicyService` evaluates every send twice:
 
 - **At enqueue** (`check`): only cheap rejections, so the caller gets an answer at once. It never delays and never spends a budget.
-- **Right before dispatch** (`admit`): the rejections again, then the pacing. `allow` spends the budgets. `delay` spends nothing; the job is queued again and asks again when it is its turn.
+- **Right before dispatch** (`admit`): the rejections again, then the pacing. `allow` spends the budgets, once per send: a job that is tried again because nothing reached WhatsApp (also after a restart) is judged again by every rule that refuses and by quiet hours, but neither waits for a budget nor spends it (the pacing of what follows counts from this try), until an hour has passed or the send has become a cold one that was not counted ([ADR 0026](adr/0026-spend-the-send-budgets-once-per-job.md)). `delay` spends nothing; the job is queued again and asks again when it is its turn.
 
 The decisions are:
 

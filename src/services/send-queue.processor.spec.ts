@@ -43,7 +43,11 @@ describe('SendJobProcessor', () => {
   let client: FakeWhatsAppClient
   let ready: boolean
   let admit: jest.MockedFunction<SendJobDependencies['policy']['admit']>
-  let hooks: { markDispatched: jest.Mock; clearDispatched: jest.Mock } & SendJobHooks
+  let hooks: {
+    recordBudgetSpent: jest.Mock
+    markDispatched: jest.Mock
+    clearDispatched: jest.Mock
+  } & SendJobHooks
   let signal: AbortController
 
   const build = (config: Partial<SendJobDependencies['config']> = {}): SendJobProcessor =>
@@ -61,7 +65,11 @@ describe('SendJobProcessor', () => {
     client = new FakeWhatsAppClient('s1')
     ready = true
     admit = jest.fn<ReturnType<typeof admit>, Parameters<typeof admit>>().mockResolvedValue(ALLOW)
-    hooks = { markDispatched: jest.fn(), clearDispatched: jest.fn() }
+    hooks = {
+      recordBudgetSpent: jest.fn().mockResolvedValue(undefined),
+      markDispatched: jest.fn(),
+      clearDispatched: jest.fn()
+    }
     signal = new AbortController()
   })
 
@@ -219,6 +227,43 @@ describe('SendJobProcessor', () => {
 
       expect(result.outcome.ok).toBe(true)
       expect(admit).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  describe('the budgets of the policy', () => {
+    const spending = (at: number): void => {
+      admit.mockImplementationOnce(intent => {
+        intent.onSpent?.(at)
+        return Promise.resolve(ALLOW)
+      })
+    }
+
+    it('records what the admission spent, and hands it back on a retry', async () => {
+      spending(1_000)
+      client.failNext('sendMessage', new WaDisconnectedError('sendMessage', false))
+
+      const result = await run(build({ SEND_NOT_READY_RETRY_MS: 1 }))
+
+      expect(result.outcome.ok).toBe(true)
+      expect(hooks.recordBudgetSpent.mock.calls).toEqual([[1_000]])
+      expect(admit.mock.calls.map(call => call[0].spentAt)).toEqual([undefined, 1_000])
+    })
+
+    it('hands back what an earlier run of the job spent', async () => {
+      await run(build(), job({ budgetSpentAt: 2_000 }))
+
+      expect(admit.mock.calls[0]?.[0].spentAt).toBe(2_000)
+      expect(hooks.recordBudgetSpent).not.toHaveBeenCalled()
+    })
+
+    it('sends an accepted message even when what it spent cannot be written', async () => {
+      spending(1_000)
+      hooks.recordBudgetSpent.mockRejectedValue(new Error('redis'))
+
+      const result = await run(build())
+
+      expect(result.outcome.ok).toBe(true)
+      expect(client.callsOf('sendMessage')).toHaveLength(1)
     })
   })
 

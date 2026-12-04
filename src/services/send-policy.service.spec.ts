@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common'
 
 import { TEST_ENV } from '../../tests/helpers/env.js'
 import { FakePolicyStateStore } from '../../tests/helpers/fake-policy-state-store.js'
+import { FakeWhatsAppClient } from '../../tests/helpers/fake-whatsapp-client.js'
 import { parseEnv } from '../config/env.schema.js'
 import type {
   OutgoingState,
@@ -10,6 +11,7 @@ import type {
 import type { SessionsRepository } from '../database/repositories/sessions.repository.js'
 import type { SuppressionsRepository } from '../database/repositories/suppressions.repository.js'
 import { type PolicyDecision, SendPolicySettings } from '../types/send-policy.dto.js'
+import { WaDisconnectedError } from '../whatsapp/wa-errors.js'
 
 import {
   PolicyUnavailable,
@@ -17,6 +19,7 @@ import {
   type DecisionEvent,
   type SendIntent
 } from './send-policy.service.js'
+import { SendJobProcessor } from './send-queue.processor.js'
 
 // 23:00 UTC, inside a 22:00-07:00 quiet window
 const NOW = new Date('2026-10-29T23:00:00.000Z')
@@ -1912,6 +1915,227 @@ describe('SendPolicyService', () => {
       world.suppressed.add('a@c.us')
 
       expect((await policy.admit(intent())).decision).toBe('reject')
+    })
+  })
+
+  describe('a job that retries before the dispatch', () => {
+    // Admits and says when the budgets were spent, undefined when this admission spent nothing
+    const admit = async (
+      policy: SendPolicyService,
+      over: Partial<SendIntent> = {}
+    ): Promise<{ decision: PolicyDecision; spent: number | undefined }> => {
+      let spent: number | undefined
+      const decision = await policy.admit(intent({ ...over, onSpent: at => (spent = at) }))
+      return { decision, spent }
+    }
+
+    it('neither waits for a spent budget nor spends it again', async () => {
+      const { policy } = setup({ SESSION_MAX_PER_MINUTE: '1' })
+      const first = await admit(policy)
+      expect(first).toEqual({ decision: ALLOW, spent: NOW.getTime() })
+
+      const again = await admit(policy, { spentAt: first.spent })
+
+      expect(again).toEqual({ decision: ALLOW, spent: undefined })
+      expect((await policy.usage('s1')).buckets.perHour.available).toBe(299)
+    })
+
+    it('says nothing was spent when the answer is a delay or the state cannot be saved', async () => {
+      const { policy, store } = setup({ SESSION_MAX_PER_MINUTE: '1' })
+      store.failingSaves = true
+      expect((await admit(policy)).spent).toBeUndefined()
+      store.failingSaves = false
+      await admit(policy, { chatId: 'x@c.us' })
+
+      const delayed = await admit(policy)
+
+      expect(delayed.decision.decision).toBe('delay')
+      expect(delayed.spent).toBeUndefined()
+    })
+
+    it('is still refused when the contact asked to stop since it paid', async () => {
+      const { policy, world } = setup()
+      world.suppressed.add('a@c.us')
+
+      const { decision } = await admit(policy, { spentAt: NOW.getTime() })
+
+      expect(decision).toEqual(reject('RECIPIENT_SUPPRESSED', 'suppressed'))
+    })
+
+    it('still waits for the end of quiet hours', async () => {
+      const { policy, world } = setup({ ALLOW_COLD_SENDS: 'true' })
+      world.incomingDefault = null
+      const first = await admit(policy)
+      world.settings = {
+        sendPolicy: { quietHours: { from: '22:00', to: '07:00', timezone: 'UTC' } }
+      }
+      policy.invalidateSettings('s1')
+
+      const again = await admit(policy, { spentAt: first.spent })
+
+      expect(again.decision).toEqual(delay(8 * HOUR, 'quiet_hours'))
+    })
+
+    it('is not held by the gap its own cold send opened', async () => {
+      const { policy, world } = setup({ ALLOW_COLD_SENDS: 'true' })
+      world.incomingDefault = null
+      const first = await admit(policy)
+
+      expect((await admit(policy, { spentAt: first.spent })).decision).toEqual(ALLOW)
+    })
+
+    it('pays again when the conversation closed since it paid, so the cold send is counted', async () => {
+      const { policy, world } = setup({ ALLOW_COLD_SENDS: 'true' })
+      const first = await admit(policy)
+      world.incomingDefault = null
+      jest.setSystemTime(NOW.getTime() + 60_000)
+
+      const again = await admit(policy, { spentAt: first.spent })
+
+      expect(again.spent).toBe(NOW.getTime() + 60_000)
+      expect((await policy.usage('s1')).coldSends.used).toBe(1)
+    })
+
+    it('paces what follows from the try that goes out, not from the payment', async () => {
+      const { policy, world } = setup({ ALLOW_COLD_SENDS: 'true' })
+      world.incomingDefault = null
+      const first = await admit(policy)
+      jest.setSystemTime(NOW.getTime() + 120_000)
+      expect((await admit(policy, { spentAt: first.spent })).decision).toEqual(ALLOW)
+      jest.setSystemTime(NOW.getTime() + 121_000)
+
+      expect((await admit(policy, { chatId: 'b@c.us' })).decision).toEqual(
+        delay(59_000, 'cold_send_gap')
+      )
+      expect((await admit(policy)).decision).toEqual(delay(500, 'per_chat_interval'))
+    })
+
+    it('still counts its text as just sent for the duplicate guard', async () => {
+      const { policy, world } = setup({
+        ALLOW_COLD_SENDS: 'true',
+        COLD_SEND_MIN_GAP_MS: '0',
+        DUPLICATE_RECIPIENTS_THRESHOLD: '1'
+      })
+      world.incomingDefault = null
+      const first = await admit(policy)
+      jest.setSystemTime(NOW.getTime() + 20 * 60_000)
+      await admit(policy, { spentAt: first.spent })
+      jest.setSystemTime(NOW.getTime() + 21 * 60_000)
+
+      expect((await admit(policy, { chatId: 'b@c.us' })).decision).toEqual(
+        reject('DUPLICATE_CONTENT', 'duplicate_content')
+      )
+    })
+
+    it('is not allowed when the departure cannot be saved', async () => {
+      const { policy, store } = setup()
+      const first = await admit(policy)
+      store.failingSaves = true
+
+      const { decision } = await admit(policy, { spentAt: first.spent })
+
+      expect(decision).toEqual(delay(5000, 'state_unavailable'))
+    })
+
+    it('pays again for a cold send whose chat was counted more than a day ago', async () => {
+      const { policy, world } = setup({ ALLOW_COLD_SENDS: 'true' })
+      world.incomingDefault = null
+      await admit(policy)
+      // A day later the entry of the chat is still saved: only a spending forgets it
+      const later = NOW.getTime() + DAY + 1
+      jest.setSystemTime(later)
+
+      const again = await admit(policy, { spentAt: later - 60_000 })
+
+      expect(again.spent).toBe(later)
+      expect((await policy.usage('s1')).coldSends.used).toBe(1)
+    })
+
+    it('counts a cold send to a chat whose entry is more than a day old', async () => {
+      const { policy, world } = setup({ ALLOW_COLD_SENDS: 'true' })
+      world.incomingDefault = null
+      await admit(policy)
+      jest.setSystemTime(NOW.getTime() + DAY + 1)
+
+      await admit(policy)
+
+      expect((await policy.usage('s1')).coldSends.used).toBe(1)
+      expect((await admit(policy, { chatId: 'b@c.us' })).decision).toEqual(
+        delay(60_000, 'cold_send_gap')
+      )
+    })
+
+    it('holds the cold slot of the day from the try that goes out', async () => {
+      const { policy, world } = setup({ ALLOW_COLD_SENDS: 'true' })
+      world.incomingDefault = null
+      const first = await admit(policy)
+      jest.setSystemTime(NOW.getTime() + 50 * 60_000)
+      await admit(policy, { spentAt: first.spent })
+      jest.setSystemTime(NOW.getTime() + 55 * 60_000)
+      await admit(policy, { spentAt: first.spent })
+
+      jest.setSystemTime(NOW.getTime() + DAY + 54 * 60_000)
+
+      expect((await policy.usage('s1')).coldSends.used).toBe(1)
+    })
+
+    it('opens no cold gap for a retry to a chat an earlier send had already opened', async () => {
+      const { policy, world } = setup({ ALLOW_COLD_SENDS: 'true' })
+      world.incomingDefault = null
+      await admit(policy)
+      jest.setSystemTime(NOW.getTime() + 120_000)
+      const followUp = await admit(policy, { body: 'otra' })
+      jest.setSystemTime(NOW.getTime() + 180_000)
+      await admit(policy, { body: 'otra', spentAt: followUp.spent })
+
+      expect((await admit(policy, { chatId: 'b@c.us' })).decision).toEqual(ALLOW)
+    })
+
+    it('pays again once an hour has passed', async () => {
+      const { policy } = setup(WIDE_CHAT)
+      const first = await admit(policy)
+
+      jest.setSystemTime(NOW.getTime() + HOUR - 1)
+      expect((await admit(policy, { spentAt: first.spent })).spent).toBeUndefined()
+      jest.setSystemTime(NOW.getTime() + HOUR)
+      expect((await admit(policy, { spentAt: first.spent })).spent).toBe(NOW.getTime() + HOUR)
+    })
+
+    it('spends the budgets once, so a broken client ends it as itself and not as a policy delay', async () => {
+      const w = setup({ SESSION_MAX_PER_MINUTE: '2', SEND_POLICY_MAX_WAIT_MS: '10000' })
+      const client = new FakeWhatsAppClient('s1')
+      client.failNext('sendMessage', new WaDisconnectedError('sendMessage', false), 5)
+      const processor = new SendJobProcessor('s1', {
+        config: {
+          SEND_MIN_INTERVAL_MS: 0,
+          SEND_JITTER_MS: 0,
+          SEND_MAX_WAIT_MS: 300_000,
+          SEND_NOT_READY_RETRY_MS: 100,
+          HUMANIZE_MIN_REPLY_DELAY_MS: 0
+        },
+        requireReady: () => client,
+        policy: w.policy
+      })
+
+      const running = processor.run(
+        {
+          sessionId: 's1',
+          chatId: 'a@c.us',
+          content: { type: 'text', body: 'hola' },
+          enqueuedAt: NOW.getTime()
+        },
+        {
+          recordBudgetSpent: () => Promise.resolve(),
+          markDispatched: () => Promise.resolve(),
+          clearDispatched: () => Promise.resolve()
+        },
+        new AbortController().signal
+      )
+      await jest.advanceTimersByTimeAsync(60_000)
+
+      expect((await running).outcome).toMatchObject({ ok: true })
+      expect(client.callsOf('sendMessage')).toHaveLength(6)
+      expect((await w.policy.usage('s1')).buckets.perHour.available).toBeGreaterThanOrEqual(299)
     })
   })
 })
