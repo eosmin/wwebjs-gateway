@@ -205,7 +205,7 @@ jobs:
       # production, where the docs are off. The gateway listens on PORT, which .env.example sets to 3000.
       # Production refuses the placeholders of .env.example, so the two secrets are random; CORS and the
       # allowlist keep the narrow values of the file (a wildcard or a /0 range would be refused).
-      # It runs with the least it needs (ADR 0027): a read-only root, a tmpfs on /tmp, the volume of
+      # It runs with the least it needs (ADR 0028): a read-only root, a tmpfs on /tmp, the volume of
       # /data, no capabilities and no new privileges.
       - name: The image starts and answers
         run: |

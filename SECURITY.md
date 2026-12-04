@@ -40,6 +40,6 @@ Code asks to approve a project MCP server.
 - The container image is built and scanned in CI; a critical or high vulnerability that has a fix
   fails the build.
 - The image runs as a non-root user and holds no setuid program. Its browser has no sandbox of its
-  own: the container is the boundary ([ADR 0027](docs/adr/0027-the-container-is-the-boundary-of-the-browser.md)).
+  own: the container is the boundary ([ADR 0028](docs/adr/0028-the-container-is-the-boundary-of-the-browser.md)).
 - Dependencies are pinned to exact versions and updated on purpose. A check in the Git hooks and in
   CI fails when `package.json` holds a range.

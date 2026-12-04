@@ -72,4 +72,4 @@ Neither has been tried on a deployment; step 11.5 settles both before this guide
 - The platform's documentation says its volumes are mounted as `root`, and the image runs as `node`, so
   the gateway would refuse to start on a folder it cannot write. The documented way out,
   `RAILWAY_RUN_UID=0`, runs the gateway and its browser, which has no sandbox, as `root`
-  ([ADR 0027](adr/0027-the-container-is-the-boundary-of-the-browser.md)).
+  ([ADR 0028](adr/0028-the-container-is-the-boundary-of-the-browser.md)).

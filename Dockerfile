@@ -1,7 +1,7 @@
 # Debian, not Alpine: the WhatsApp library drives a Chromium that needs glibc. CI runs this image the
 # way it can be deployed: read-only root with a tmpfs on /tmp, no capabilities, no new privileges.
 # The base is pinned by digest, because a tag can be published again with other contents. The digest
-# is the one of the multi-platform index (ADR 0027 says how to move it).
+# is the one of the multi-platform index (ADR 0028 says how to move it).
 FROM node:24.20.0-bookworm-slim@sha256:ba849c60be29959425b8734d57b8b4b7d56f98edd9504c9af091d5281095a71e AS base
 # upgrade: the base image is pinned, so the Debian fixes published since then are applied here.
 # OpenSSL is installed because the Prisma engines are picked by the OpenSSL they find, in the stage
@@ -53,7 +53,7 @@ FROM base AS runtime
 # never collects, and the check for a browser left by a dead gateway expects its parent to be pid 1,
 # which therefore must not be the gateway itself.
 # The Chromium sandbox package is left out on purpose: it is a setuid binary, and the browser runs
-# with --no-sandbox inside a container that is the boundary (ADR 0027).
+# with --no-sandbox inside a container that is the boundary (ADR 0028).
 # Then what nothing here runs goes away: npm, corepack and yarn ship with the base image and bundle
 # their own copies of tar, undici and others that get vulnerabilities (the entrypoint calls node
 # directly), and no program of the image needs to become another user.

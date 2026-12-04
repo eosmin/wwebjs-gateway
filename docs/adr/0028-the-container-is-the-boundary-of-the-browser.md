@@ -1,4 +1,4 @@
-# ADR 0027: the container is the boundary of the browser
+# ADR 0028: the container is the boundary of the browser
 
 Status: Accepted (2026-12-04)
 

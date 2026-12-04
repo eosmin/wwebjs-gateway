@@ -33,7 +33,7 @@ stop during a migration waits for the migration to end and starts nothing. Give 
 period above 30 seconds (`docker stop --timeout 40`, `stop_grace_period` in compose).
 
 The browser runs without its own sandbox, so the container is the boundary
-([ADR 0027](adr/0027-the-container-is-the-boundary-of-the-browser.md)). Run it with the least it needs;
+([ADR 0028](adr/0028-the-container-is-the-boundary-of-the-browser.md)). Run it with the least it needs;
 CI runs the image this way:
 
 ```bash
