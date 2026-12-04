@@ -56,3 +56,4 @@ The other options and why each was not chosen.
 | [0024](0024-hold-incoming-messages-the-policy-cannot-see.md) | An incoming message the send policy cannot see is held in Redis |
 | [0025](0025-bound-the-send-queue-in-bytes.md) | The send queue is bounded in bytes and a job that ended keeps no file |
 | [0026](0026-spend-the-send-budgets-once-per-job.md) | A send spends the budgets of the policy once, not once per try |
+| [0027](0027-user-supplied-urls-and-media-before-production.md) | User-supplied URLs get a connection of their own, the private allowlists a maximum width, a PDF is a download |
