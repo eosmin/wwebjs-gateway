@@ -7496,6 +7496,15 @@
           },
           "503": {
             "description": "**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -8395,6 +8404,15 @@
           },
           "503": {
             "description": "**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -9716,6 +9734,15 @@
           },
           "503": {
             "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.\n\n**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -11975,6 +12002,15 @@
           },
           "503": {
             "description": "**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -13647,6 +13683,15 @@
           },
           "503": {
             "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -15087,6 +15132,15 @@
           },
           "503": {
             "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.\n\n**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -16352,6 +16406,15 @@
           },
           "503": {
             "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.\n\n**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -16512,6 +16575,15 @@
           },
           "503": {
             "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -18756,6 +18828,15 @@
           },
           "503": {
             "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.\n\n**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -20782,6 +20863,15 @@
           },
           "503": {
             "description": "**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -21739,6 +21829,15 @@
           },
           "503": {
             "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -22749,6 +22848,15 @@
           },
           "503": {
             "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -23011,6 +23119,15 @@
           },
           "503": {
             "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -23142,6 +23259,15 @@
           },
           "503": {
             "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -24771,6 +24897,15 @@
           },
           "503": {
             "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.\n\n**PREPARATION_TIMEOUT**: The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {

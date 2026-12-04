@@ -1,5 +1,10 @@
 import { buildMessageDto } from '../../tests/helpers/fake-whatsapp-client.js'
-import { NotFoundError, ServiceBusyError, ValidationError } from '../common/errors.js'
+import {
+  ConflictError,
+  NotFoundError,
+  ServiceBusyError,
+  ValidationError
+} from '../common/errors.js'
 import type { AppConfig } from '../config/env.schema.js'
 import { ChannelPostBody } from '../types/channels.dto.js'
 import { SendMessageBody } from '../types/messages.dto.js'
@@ -24,6 +29,7 @@ function build(
     replay?: { jobId: string; replayed: boolean }
     queueDown?: boolean
     queueFull?: boolean
+    notReady?: boolean
   } = {}
 ) {
   const send = jest.fn(
@@ -62,7 +68,10 @@ function build(
       SEND_ENQUEUE_TIMEOUT_MS: 5000
     } as AppConfig,
     {
-      requireReady: () => ({ getMessageById }) as unknown as WhatsAppClientPort
+      requireReady: () => {
+        if (options.notReady) throw new ConflictError('SESSION_NOT_READY', 'not ready')
+        return { getMessageById } as unknown as WhatsAppClientPort
+      }
     } as unknown as SessionManager,
     { resolve } as unknown as RecipientResolverService,
     media as unknown as MediaResolverService,
@@ -463,6 +472,38 @@ describe('MessageSendService', () => {
     ).rejects.toMatchObject({ code: 'RECIPIENT_SUPPRESSED', details: { rule: 'SUPPRESSED' } })
     expect(check).toHaveBeenCalledWith({ sessionId: 's', chatId: CHAT, body: 'hola', waitedMs: 0 })
     expect(send).not.toHaveBeenCalled()
+  })
+
+  // Plan 10.4: which refusal a session that is not ready gets depends on the recipient, in a fixed
+  // order: it is resolved first, and only a number nobody looked up recently needs the session
+  describe('the order of the refusals', () => {
+    const rejected = {
+      decision: 'reject' as const,
+      code: 'POLICY_BLOCKED' as const,
+      rule: 'COLD_SENDS_DISABLED' as never
+    }
+
+    it('answers a number that cannot be looked up before the policy is asked', async () => {
+      const { service, resolve, check, send } = build({ policy: rejected })
+      resolve.mockRejectedValueOnce(new ConflictError('SESSION_NOT_READY', 'not ready'))
+
+      await expect(
+        service.send(request, parse({ to: '5215500000000', type: 'text', body: 'x' }))
+      ).rejects.toMatchObject({ code: 'SESSION_NOT_READY' })
+
+      expect(check).not.toHaveBeenCalled()
+      expect(send).not.toHaveBeenCalled()
+    })
+
+    it('asks the policy of a resolved chat without asking whether the session is ready', async () => {
+      const { service, send } = build({ policy: rejected, notReady: true })
+
+      await expect(
+        service.send(request, parse({ to: CHAT, type: 'text', body: 'x' }))
+      ).rejects.toMatchObject({ code: 'POLICY_BLOCKED' })
+
+      expect(send).not.toHaveBeenCalled()
+    })
   })
 
   describe('the order of the work', () => {

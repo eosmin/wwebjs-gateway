@@ -56,7 +56,7 @@ class StatusController {
     scope: 'read',
     summary: 'Read the probe status',
     description: 'A gateway-native read with no body.',
-    errors: ['SESSION_NOT_READY', 'SESSION_ALREADY_EXISTS'],
+    errors: ['SESSION_NOT_READY', 'SESSION_ALREADY_EXISTS', 'QUEUE_UNAVAILABLE'],
     examples: { request: null, response: null },
     wwebjs: [],
     gateway: true
@@ -331,6 +331,16 @@ describe('setupDocs', () => {
 
     expect(operation?.requestBody).toBeDefined()
     expect(JSON.stringify(operation?.requestBody)).not.toContain('example')
+  })
+
+  // Every 503 of the gateway is a refusal that says when to come back
+  it('documents the Retry-After of a 503', async () => {
+    const responses = (await fetchDocument()).paths['/v1/probe/status']?.get?.responses
+
+    expect(responses?.['503']).toMatchObject({
+      headers: { 'Retry-After': { schema: { type: 'integer', minimum: 1 } } }
+    })
+    expect(responses?.['409']).not.toHaveProperty('headers')
   })
 
   it('leaves a route outside the registry as Nest generated it, plus the global 429', async () => {
