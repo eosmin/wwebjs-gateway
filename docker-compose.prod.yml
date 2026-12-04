@@ -1,0 +1,160 @@
+# Production stack: the gateway, PostgreSQL and Redis on one server, behind a reverse proxy that runs on
+# that server (docs/deploy-vps.md). Settings and secrets are read from .env.production.local, which Git
+# and Docker ignore; start it from a copy of deploy/prod.env.example:
+#
+#   APT_CACHE_BUST="$(date -u +%G-W%V)" docker compose --env-file .env.production.local \
+#     -f docker-compose.prod.yml up -d --build --wait
+#
+# Every compose command on this file needs both --env-file and APT_CACHE_BUST. A variable exported in
+# the shell wins over the file.
+# Exactly one replica of the gateway: never scale it.
+
+# A project of its own, so it never takes over the volumes of the development stack
+name: wwebjs-gateway-prod
+
+x-service: &service
+  restart: unless-stopped
+  security_opt: ['no-new-privileges:true']
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: '5'
+
+services:
+  postgres:
+    <<: *service
+    image: postgres:18.6-alpine@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
+    environment:
+      POSTGRES_USER: gateway
+      # Part of DATABASE_URL below: letters and digits only. PostgreSQL takes it when it creates the
+      # database; changing it later needs ALTER ROLE as well
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env.production.local}
+      POSTGRES_DB: gateway
+    volumes:
+      # PostgreSQL 18 keeps its data in a versioned folder under this path
+      - postgres-data:/var/lib/postgresql
+    networks: [backend]
+    shm_size: 256mb
+    stop_grace_period: 60s
+    healthcheck:
+      # Over TCP: the server that initializes an empty database listens on the socket only
+      test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'gateway', '-d', 'gateway']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  redis:
+    <<: *service
+    image: redis:8.10.1-alpine@sha256:ef216d85ec44f4fdf7c0e6df2d1757a4734ed32fbb278cabd3181b5a27353b79
+    # AOF on: the queues must survive a restart. noeviction, never allkeys-* or volatile-*: BullMQ
+    # keeps its queues here, and an eviction would delete jobs and locks without a word. maxmemory: a
+    # full Redis then refuses writes, which the gateway reports, instead of taking the host down
+    command:
+      - redis-server
+      - --appendonly
+      - 'yes'
+      - --maxmemory-policy
+      - noeviction
+      - --maxmemory
+      - ${REDIS_MAXMEMORY:?set it in .env.production.local, for example 1gb}
+      # The network keeps Redis from the outside, not from the server itself: whoever runs there
+      # could otherwise read the queued messages and add jobs
+      - --requirepass
+      - ${REDIS_PASSWORD:?set it in .env.production.local}
+    environment:
+      # Where redis-cli reads it from, in the healthcheck and in a shell of the container
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?set it in .env.production.local}
+    volumes:
+      - redis-data:/data
+    networks: [backend]
+    stop_grace_period: 30s
+    healthcheck:
+      # redis-cli exits with 0 when the server answers with an error, such as while it loads its AOF
+      test: ['CMD-SHELL', 'redis-cli ping | grep -q PONG']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+
+  api:
+    <<: *service
+    build:
+      context: .
+      args:
+        # Required: without it a host keeps the Chromium of its first build (ADR 0028)
+        APT_CACHE_BUST: ${APT_CACHE_BUST:?pass the week, as in the command at the top of this file}
+    # Every other setting of docs/config-reference.md goes in this file
+    env_file: .env.production.local
+    # What is set here wins over the file: the guards of production, the secrets that must exist, and
+    # the paths and addresses the rest of this file depends on
+    environment:
+      NODE_ENV: production
+      ENABLE_DOCS: 'false'
+      HOST: 0.0.0.0
+      PORT: '3000'
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?set it in .env.production.local}
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?set it in .env.production.local}
+      METRICS_TOKEN: ${METRICS_TOKEN:?set it in .env.production.local}
+      DATABASE_URL: postgresql://gateway:${POSTGRES_PASSWORD:?set it in .env.production.local}@postgres:5432/gateway
+      REDIS_URL: redis://:${REDIS_PASSWORD:?set it in .env.production.local}@redis:6379
+      WWEBJS_DATA_PATH: /data/wwebjs_auth
+      WWEB_CACHE_PATH: /data/wwebjs_cache
+      PUPPETEER_EXECUTABLE_PATH: /usr/bin/chromium
+      # Free space under which the healthcheck calls the gateway unhealthy
+      DATA_MIN_FREE_MB: ${DATA_MIN_FREE_MB:-1024}
+    # The loopback of the server only: the reverse proxy is the one way in. With TRUST_PROXY_HOPS above
+    # 0 a client that reached this port directly would choose its own address
+    ports:
+      - '127.0.0.1:${API_PORT:-3000}:3000'
+    volumes:
+      # The saved logins of the sessions and the WhatsApp Web snapshots: account credentials
+      - gateway-data:/data
+    # backend reaches PostgreSQL and Redis; edge is the way out to WhatsApp, webhooks and media
+    networks: [backend, edge]
+    # The container is the boundary of the browser (ADR 0028)
+    read_only: true
+    tmpfs: ['/tmp']
+    cap_drop: ['ALL']
+    # Chromium keeps its shared memory in /dev/shm, and the 64 MB of Docker are not enough
+    shm_size: 1gb
+    # Longer than the 30 s hard exit of the gateway; Docker would send SIGKILL after 10 s
+    stop_grace_period: 40s
+    # Ready (PostgreSQL, Redis and a writable data folder) and with room left on the disk of /data.
+    # Docker does not restart an unhealthy container: watch the state (docker compose ps)
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - |
+          const { statfsSync } = require('node:fs')
+          const minimum = Number(process.env.DATA_MIN_FREE_MB || -1) * 1048576
+          const disk = statfsSync(process.env.WWEBJS_DATA_PATH)
+          const room = minimum >= 0 && disk.bavail * disk.bsize >= minimum
+          if (!room) console.error('not enough free space in the data folder, or DATA_MIN_FREE_MB is not a number')
+          fetch('http://127.0.0.1:' + process.env.PORT + '/ready').then(
+            response => process.exit(room && response.ok ? 0 : 1),
+            () => process.exit(1)
+          )
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+networks:
+  # No route out: PostgreSQL and Redis talk to the gateway only
+  backend:
+    internal: true
+  edge:
+
+volumes:
+  postgres-data:
+  redis-data:
+  gateway-data:

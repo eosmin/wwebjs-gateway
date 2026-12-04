@@ -259,3 +259,7 @@ jobs:
           # Accepted findings, each with a reason and an expiry
           trivyignores: .trivyignore
           exit-code: '1'
+      # Both compose files, with the image built above: every service healthy, the production settings
+      # asked of the running containers, and a stop that ends cleanly (steps 11.3 and 11.4)
+      - name: The compose stacks come up healthy
+        run: bash scripts/smoke-compose.sh wwebjs-gateway:ci

@@ -5,6 +5,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  utimesSync,
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -30,7 +31,13 @@ import type { RedisService } from '../infra/redis/redis.service.js'
 import type { SessionStatus } from '../types/dto.js'
 
 import type { EventPipelineService } from './event-pipeline.service.js'
-import { SHUTDOWN_SESSIONS_MS, SessionManager, type RunRef } from './session-manager.service.js'
+import { wasQuarantinedWithin } from './saved-login.js'
+import {
+  SHUTDOWN_SAVE_MS,
+  SHUTDOWN_SESSIONS_MS,
+  SessionManager,
+  type RunRef
+} from './session-manager.service.js'
 import { WaAuthStalledError, WaOperationError, WaProfileLockedError } from './wa-errors.js'
 
 const NOW = new Date('2026-10-28T12:00:00.000Z')
@@ -494,20 +501,64 @@ describe('SessionManager status machine', () => {
     expect(built.factory.clients).toHaveLength(1)
   })
 
-  it('deletes the saved login after a LOGOUT, once the browser is gone', async () => {
+  it('moves the saved login to quarantine after a LOGOUT, once the browser is gone', async () => {
     const built = build()
     built.sessions.seed({ id: ID, linkedAt: NOW, phoneNumber: PHONE })
+    seedLogin(ID, 'secret-token')
+    const client = await startSession(built)
+    await makeReady(built, client)
+    let movedBeforeDestroy = true
+    client.script('destroy', () => {
+      movedBeforeDestroy = !existsSync(join(dataPath, `session-${ID}`))
+      return Promise.resolve()
+    })
+
+    client.emit({ event: 'disconnected', data: { reason: 'LOGOUT' } })
+    await until(() => quarantined().length === 1)
+
+    expect(movedBeforeDestroy).toBe(false)
+    expect(client.callsOf('discardAuth')).toHaveLength(0)
+    expect(existsSync(join(dataPath, `session-${ID}`))).toBe(false)
+    expect(
+      readFileSync(
+        join(dataPath, '.quarantine', quarantined()[0] ?? '', 'Default', 'Cookies'),
+        'utf8'
+      )
+    ).toBe('secret-token')
+    expect(built.manager.status(ID)).toBe('created')
+  })
+
+  // The cap of one automatic quarantine per day is for stalled logins: an unlink does not use it up
+  it('does not count the quarantine of a LOGOUT as an automatic one', async () => {
+    const built = build()
+    built.sessions.seed({ id: ID, linkedAt: NOW, phoneNumber: PHONE })
+    seedLogin(ID, 'secret-token')
     const client = await startSession(built)
     await makeReady(built, client)
 
     client.emit({ event: 'disconnected', data: { reason: 'LOGOUT' } })
-    await flush()
+    await until(() => quarantined().length === 1)
 
-    const order = client.calls
-      .map(call => call.method)
-      .filter(m => m === 'destroy' || m === 'discardAuth')
-    expect(order).toEqual(['destroy', 'discardAuth'])
-    expect(built.manager.status(ID)).toBe('created')
+    await expect(wasQuarantinedWithin(dataPath, ID, 86_400_000, new Date())).resolves.toBe(false)
+  })
+
+  it('keeps the login of a LOGOUT that cannot be moved, and says so', async () => {
+    const built = build()
+    built.sessions.seed({ id: ID, linkedAt: NOW, phoneNumber: PHONE })
+    seedLogin(ID, 'secret-token')
+    writeFileSync(join(dataPath, '.quarantine'), 'in the way')
+    const client = await startSession(built)
+    await makeReady(built, client)
+
+    client.emit({ event: 'disconnected', data: { reason: 'LOGOUT' } })
+    await until(() => built.sessions.rows.get(ID)?.lastError != null)
+
+    expect(client.callsOf('discardAuth')).toHaveLength(0)
+    expect(existsSync(join(dataPath, `session-${ID}`, 'Default', 'Cookies'))).toBe(true)
+    expect(built.sessions.rows.get(ID)).toMatchObject({
+      status: 'created',
+      lastError: expect.stringMatching(/could not be moved/) as string
+    })
   })
 
   it('logs every disconnect before it acts: reason, status, time since ready, and no account data', async () => {
@@ -781,8 +832,7 @@ describe('SessionManager status machine', () => {
     await makeReady(built, client)
     client.script('discardAuth', () => Promise.reject(new WaOperationError('discardAuth')))
 
-    client.emit({ event: 'disconnected', data: { reason: 'LOGOUT' } })
-    await flush()
+    await built.manager.logout(ID)
 
     expect(built.manager.status(ID)).toBe('created')
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('Deleting the saved login failed'))
@@ -1169,7 +1219,11 @@ describe('SessionManager commands', () => {
     expect(built.sessions.rows.has(ID)).toBe(false)
     expect(() => built.manager.status(ID)).toThrow(NotFoundError)
     expect(built.redis.scan).toHaveBeenCalledWith('0', 'MATCH', `dedupe:${ID}:*`, 'COUNT', 200)
-    expect(built.redis.del).toHaveBeenCalledWith(`seq:${ID}`, `dedupe:${ID}:message:a`)
+    expect(built.redis.del).toHaveBeenCalledWith(
+      `seq:${ID}`,
+      `events:${ID}`,
+      `dedupe:${ID}:message:a`
+    )
   })
 
   it('removes a session whose logout fails', async () => {
@@ -1201,7 +1255,7 @@ describe('SessionManager commands', () => {
 
     await built.manager.remove(ID)
 
-    expect(built.redis.del).toHaveBeenCalledWith(`seq:${ID}`, `parked:${ID}:a`)
+    expect(built.redis.del).toHaveBeenCalledWith(`seq:${ID}`, `events:${ID}`, `parked:${ID}:a`)
   })
 
   it('scans every page of the dedupe keys', async () => {
@@ -1215,6 +1269,7 @@ describe('SessionManager commands', () => {
     expect(built.redis.scan).toHaveBeenCalledTimes(3)
     expect(built.redis.del).toHaveBeenCalledWith(
       `seq:${ID}`,
+      `events:${ID}`,
       'dedupe:support-line:a',
       'dedupe:support-line:b'
     )
@@ -1382,6 +1437,24 @@ describe('SessionManager boot and shutdown', () => {
 
     const shutdown = built.manager.beforeApplicationShutdown().then(() => (ended = true))
     await jest.advanceTimersByTimeAsync(SHUTDOWN_SESSIONS_MS)
+
+    expect(ended).toBe(true)
+    expect(built.pipeline.closeAll).toHaveBeenCalled()
+    await shutdown
+  })
+
+  it('saves the bounds when a row that is behind waits for a teardown that hangs', async () => {
+    const built = build()
+    built.sessions.seed({ id: ID })
+    const client = await startSession(built)
+    // The write of the ready row fails and waits for its retry
+    built.sessions.update.mockRejectedValueOnce(new Error('db down'))
+    await makeReady(built, client)
+    client.script('destroy', () => new Promise<void>(() => undefined))
+    let ended = false
+
+    const shutdown = built.manager.beforeApplicationShutdown().then(() => (ended = true))
+    await jest.advanceTimersByTimeAsync(SHUTDOWN_SESSIONS_MS + SHUTDOWN_SAVE_MS)
 
     expect(ended).toBe(true)
     expect(built.pipeline.closeAll).toHaveBeenCalled()
@@ -2545,7 +2618,7 @@ describe('SessionManager remove and the saved login', () => {
     expect(existsSync(join(dataPath, `session-${ID}`, 'Default', 'Cookies'))).toBe(true)
   })
 
-  it('tells every listener of a removed session even when one of them fails, then fails the call', async () => {
+  it('tells every listener of a removed session even when one of them fails', async () => {
     const built = build()
     built.sessions.seed({ id: ID, status: 'stopped', linkedAt: NOW })
     const failing = jest.fn(() => Promise.reject(new Error('a listener failed')))
@@ -2553,7 +2626,8 @@ describe('SessionManager remove and the saved login', () => {
     built.manager.onRemoved(failing)
     built.manager.onRemoved(later)
 
-    await expect(built.manager.remove(ID)).rejects.toThrow(/a listener failed/)
+    // The row is gone: the deletion happened, and what is left is retried
+    await expect(built.manager.remove(ID)).resolves.toBeUndefined()
 
     // The sockets of the gateway must not wait for the 30 s check because another listener threw
     expect(later).toHaveBeenCalledWith(ID)
@@ -2884,5 +2958,369 @@ describe('SessionManager probes and the shutdown', () => {
     expect(built.factory.clients.some(c => isProbe(c.sessionId))).toBe(false)
     expect(existsSync(join(dataPath, `session-${ID}`, 'Default', 'Cookies'))).toBe(true)
     expect(quarantined()).toEqual([])
+  })
+})
+
+describe('SessionManager and what a deleted session leaves in Redis', () => {
+  it('tells who listens for a removal after the discard, never at a create', async () => {
+    const built = build()
+    const order: string[] = []
+    built.manager.onDiscard(() => {
+      order.push('discard')
+      return Promise.resolve()
+    })
+    built.manager.onRemoved(() => {
+      order.push('removed')
+      return Promise.resolve()
+    })
+
+    await built.manager.create(ID)
+    await built.manager.remove(ID)
+
+    expect(order).toEqual(['discard', 'discard', 'removed'])
+  })
+
+  const deleted = async (listener: jest.Mock<Promise<void>, [string]>): Promise<Built> => {
+    const built = build()
+    built.sessions.seed({ id: ID, status: 'stopped', linkedAt: NOW })
+    built.manager.onDiscard(listener)
+    await built.manager.remove(ID)
+    return built
+  }
+  const failingOnce = (): jest.Mock<Promise<void>, [string]> =>
+    jest
+      .fn<Promise<void>, [string]>()
+      .mockRejectedValueOnce(new Error('redis is frozen'))
+      .mockResolvedValue(undefined)
+
+  // Closing the send lane can still publish (a queued job that fails), which writes `seq` and the
+  // replay stream again, and counts in memory
+  it('deletes the keys and forgets the count after the listeners have discarded', async () => {
+    const built = build()
+    built.sessions.seed({ id: ID, status: 'stopped' })
+    const order: string[] = []
+    built.manager.onDiscard(() => {
+      order.push('listener')
+      return Promise.resolve()
+    })
+    built.redis.del.mockImplementation(() => {
+      order.push('del')
+      return Promise.resolve(1)
+    })
+    built.pipeline.forget.mockImplementation(() => {
+      order.push('forget')
+    })
+
+    await built.manager.remove(ID)
+    expect(order.slice(-3)).toEqual(['listener', 'del', 'forget'])
+
+    order.length = 0
+    await built.manager.create(ID)
+    expect(order).toEqual(['listener', 'del', 'forget'])
+  })
+
+  it('retries the discard until it works, then stops', async () => {
+    const listener = failingOnce()
+    await deleted(listener)
+
+    await jest.advanceTimersByTimeAsync(600_000)
+
+    expect(listener).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries when only the Redis keys could not be deleted', async () => {
+    const built = build()
+    built.sessions.seed({ id: ID, status: 'stopped' })
+    built.redis.del.mockRejectedValueOnce(new Error('redis is frozen'))
+
+    await expect(built.manager.remove(ID)).resolves.toBeUndefined()
+    await jest.advanceTimersByTimeAsync(600_000)
+
+    expect(built.redis.del).toHaveBeenCalledTimes(2)
+  })
+
+  // A session that takes the id must never find the queue, the budgets or the keys of the old one
+  it('discards what an id left before it creates a session with it', async () => {
+    const built = build()
+    const order: string[] = []
+    built.manager.onDiscard(id => {
+      order.push(`discard:${id}`)
+      return Promise.resolve()
+    })
+    built.sessions.create.mockImplementationOnce(data => {
+      order.push('row')
+      return Promise.resolve(built.sessions.seed({ id: data.id }))
+    })
+
+    await built.manager.create(ID)
+
+    expect(order).toEqual([`discard:${ID}`, 'row'])
+    expect(built.redis.del).toHaveBeenCalledWith(
+      `seq:${ID}`,
+      `events:${ID}`,
+      `dedupe:${ID}:message:a`
+    )
+  })
+
+  it('does not create the session while the leftovers cannot be discarded', async () => {
+    const built = build()
+    built.manager.onDiscard(() => Promise.reject(new Error('redis is frozen')))
+
+    await expect(built.manager.create(ID)).rejects.toMatchObject({
+      code: 'QUEUE_UNAVAILABLE'
+    })
+
+    expect(built.sessions.rows.has(ID)).toBe(false)
+    expect(() => built.manager.status(ID)).toThrow(NotFoundError)
+  })
+
+  it('discards nothing for an id that has a session', async () => {
+    const built = build()
+    built.sessions.seed({ id: ID })
+    const listener = jest.fn(() => Promise.resolve())
+    built.manager.onDiscard(listener)
+
+    await expect(built.manager.create(ID)).rejects.toBeInstanceOf(ConflictError)
+
+    expect(listener).not.toHaveBeenCalled()
+    expect(built.redis.del).not.toHaveBeenCalled()
+  })
+
+  it('drops the retry once a new session has taken the id', async () => {
+    const listener = failingOnce()
+    const built = await deleted(listener)
+
+    await built.manager.create(ID)
+    await jest.advanceTimersByTimeAsync(600_000)
+
+    // The deletion and the creation; a retry now would discard the work of the new session
+    expect(listener).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not retry after the shutdown began', async () => {
+    const listener = jest.fn<Promise<void>, [string]>().mockRejectedValue(new Error('redis'))
+    const built = await deleted(listener)
+
+    await built.manager.beforeApplicationShutdown()
+    await jest.advanceTimersByTimeAsync(600_000)
+
+    expect(listener).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('SessionManager and a status that could not be saved', () => {
+  const linked = async (): Promise<{ built: Built; client: FakeWhatsAppClient }> => {
+    const built = build()
+    built.sessions.seed({ id: ID, linkedAt: NOW, phoneNumber: PHONE, pushName: 'Fake' })
+    const client = await startSession(built)
+    await makeReady(built, client)
+    return { built, client }
+  }
+  const breakDatabase = (built: Built): (() => void) => {
+    const real = built.sessions.update.getMockImplementation()
+    if (!real) throw new Error('update has no implementation')
+    built.sessions.update.mockImplementation(() => Promise.reject(new Error('db down')))
+    return () => {
+      built.sessions.update.mockImplementation(real)
+    }
+  }
+  const forgotten = { status: 'created', autoStart: false, linkedAt: null, phoneNumber: null }
+
+  it('fails a logout whose row was not written, and writes it once the database is back', async () => {
+    const { built } = await linked()
+    const repair = breakDatabase(built)
+
+    await expect(built.manager.logout(ID)).rejects.toMatchObject({ code: 'DATABASE_UNAVAILABLE' })
+    expect(built.sessions.rows.get(ID)).toMatchObject({ autoStart: true })
+
+    repair()
+    await jest.advanceTimersByTimeAsync(600_000)
+
+    expect(built.sessions.rows.get(ID)).toMatchObject(forgotten)
+  })
+
+  it('still moves the login of a logout whose row was not written', async () => {
+    const built = build()
+    built.sessions.seed({ id: ID, linkedAt: NOW })
+    seedLogin(ID, 'secret-token')
+    await startSession(built)
+    breakDatabase(built)
+
+    await expect(built.manager.logout(ID)).rejects.toMatchObject({ code: 'DATABASE_UNAVAILABLE' })
+
+    expect(quarantined()).toHaveLength(1)
+  })
+
+  it('writes the row of a LOGOUT from WhatsApp once the database is back', async () => {
+    const { built, client } = await linked()
+    const repair = breakDatabase(built)
+
+    client.emit({ event: 'disconnected', data: { reason: 'LOGOUT' } })
+    await jest.advanceTimersByTimeAsync(1000)
+    repair()
+    await jest.advanceTimersByTimeAsync(600_000)
+
+    expect(built.sessions.rows.get(ID)).toMatchObject(forgotten)
+  })
+
+  it('fails a stop whose row was not written, so the session does not come back unnoticed', async () => {
+    const { built } = await linked()
+    const repair = breakDatabase(built)
+
+    await expect(built.manager.stop(ID)).rejects.toMatchObject({ code: 'DATABASE_UNAVAILABLE' })
+    repair()
+    await jest.advanceTimersByTimeAsync(600_000)
+
+    expect(built.sessions.rows.get(ID)).toMatchObject({ status: 'stopped', autoStart: false })
+  })
+
+  it('carries what was not written into the next write of the row', async () => {
+    const { built } = await linked()
+    const repair = breakDatabase(built)
+    await expect(built.manager.logout(ID)).rejects.toThrow()
+    repair()
+
+    // Before any retry fired: a start must not leave the forgotten account in the row
+    await built.manager.start(ID)
+
+    expect(built.sessions.rows.get(ID)).toMatchObject({
+      autoStart: true,
+      linkedAt: null,
+      phoneNumber: null
+    })
+  })
+
+  it('links the account again after a logout that was never written', async () => {
+    const { built } = await linked()
+    const repair = breakDatabase(built)
+    await expect(built.manager.logout(ID)).rejects.toThrow()
+    repair()
+
+    const client = await startSession(built)
+    await makeReady(built, client)
+    await jest.advanceTimersByTimeAsync(600_000)
+
+    expect(built.sessions.rows.get(ID)?.linkedAt).toBeInstanceOf(Date)
+    expect(built.sessions.rows.get(ID)).toMatchObject({ status: 'ready', phoneNumber: PHONE })
+  })
+
+  it('does not write over what somebody else wrote since', async () => {
+    const { built } = await linked()
+    const repair = breakDatabase(built)
+    await expect(built.manager.stop(ID)).rejects.toThrow()
+    repair()
+
+    built.manager.superseded(ID, { autoStart: true })
+    await jest.advanceTimersByTimeAsync(600_000)
+
+    // The status is still written; `autoStart` is no longer the manager's to say
+    expect(built.sessions.rows.get(ID)).toMatchObject({ status: 'stopped', autoStart: true })
+  })
+
+  // The retry holds a copy of the old fields while the database is slow
+  it.each([
+    ['fails', false],
+    ['gets through', true]
+  ])(
+    'keeps what somebody else wrote while a retry that %s was on its way',
+    async (_name, works) => {
+      const { built } = await linked()
+      const repair = breakDatabase(built)
+      await expect(built.manager.stop(ID)).rejects.toThrow()
+      repair()
+      const real = built.sessions.update.getMockImplementation()
+      if (!real) throw new Error('update has no implementation')
+      let finish: () => void = () => undefined
+      built.sessions.update.mockImplementationOnce(
+        (id, patch) =>
+          new Promise((resolve, reject) => {
+            finish = () => {
+              if (works) real(id, patch).then(resolve, reject)
+              else reject(new Error('db down'))
+            }
+          })
+      )
+      await jest.advanceTimersByTimeAsync(5000)
+
+      await real(ID, { autoStart: true })
+      built.manager.superseded(ID, { autoStart: true })
+      finish()
+      await jest.advanceTimersByTimeAsync(600_000)
+
+      expect(built.sessions.rows.get(ID)).toMatchObject({ status: 'stopped', autoStart: true })
+    }
+  )
+
+  it('answers that the row is behind when the database does not even read after a stop', async () => {
+    const { built } = await linked()
+    breakDatabase(built)
+    const read = built.sessions.findById.getMockImplementation()
+    if (!read) throw new Error('findById has no implementation')
+    built.sessions.findById
+      .mockImplementationOnce(read)
+      .mockImplementation(() => Promise.reject(new Error('db down')))
+
+    await expect(built.manager.stop(ID)).rejects.toMatchObject({ code: 'DATABASE_UNAVAILABLE' })
+  })
+
+  it('writes what is pending at the shutdown', async () => {
+    const { built } = await linked()
+    const repair = breakDatabase(built)
+    await expect(built.manager.logout(ID)).rejects.toThrow()
+    repair()
+
+    await built.manager.beforeApplicationShutdown()
+
+    expect(built.sessions.rows.get(ID)).toMatchObject(forgotten)
+  })
+
+  it('forgets what was pending of a session that is deleted', async () => {
+    const { built } = await linked()
+    const repair = breakDatabase(built)
+    await expect(built.manager.stop(ID)).rejects.toThrow()
+    repair()
+    await built.manager.remove(ID)
+    const writes = built.sessions.update.mock.calls.length
+
+    await jest.advanceTimersByTimeAsync(600_000)
+
+    expect(built.sessions.update.mock.calls).toHaveLength(writes)
+  })
+})
+
+describe('SessionManager and a quarantine that expires while the gateway runs', () => {
+  const SIX_HOURS = 6 * 3_600_000
+
+  // The interval is called by hand: six hours of fake time would run every other timer too
+  it('removes it without waiting for a restart, until the shutdown', async () => {
+    const every = jest.spyOn(global, 'setInterval')
+    const cleared = jest.spyOn(global, 'clearInterval')
+    const built = build()
+    built.manager.onApplicationBootstrap()
+    await flush()
+    const at = every.mock.calls.findIndex(([, delay]) => delay === SIX_HOURS)
+    const purge = every.mock.calls[at]?.[0]
+    const old = join(dataPath, '.quarantine', `removed-session-${ID}-1000000000`)
+    mkdirSync(old, { recursive: true })
+
+    purge?.()
+
+    await until(() => !existsSync(old))
+    await built.manager.beforeApplicationShutdown()
+    expect(cleared).toHaveBeenCalledWith(every.mock.results[at]?.value)
+  })
+})
+
+describe('SessionManager and a probe profile that was left behind', () => {
+  it('removes it at boot', async () => {
+    const built = build()
+    const left = join(dataPath, 'session-probe-0123456789ab')
+    mkdirSync(left, { recursive: true })
+    const old = new Date(NOW.getTime() - 2 * 3_600_000)
+    utimesSync(left, old, old)
+
+    built.manager.onApplicationBootstrap()
+
+    await until(() => !existsSync(left))
   })
 })

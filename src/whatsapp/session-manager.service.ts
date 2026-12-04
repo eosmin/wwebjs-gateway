@@ -10,7 +10,7 @@ import {
 } from '@nestjs/common'
 import { z } from 'zod'
 
-import { ConflictError, InternalError, NotFoundError } from '../common/errors.js'
+import { ConflictError, InternalError, NotFoundError, ServiceBusyError } from '../common/errors.js'
 import { backoffCeilingMs } from '../common/lib/retry.js'
 import { withTimeout } from '../common/lib/timeout.js'
 import { APP_CONFIG } from '../config/config.module.js'
@@ -26,6 +26,7 @@ import { RedisService } from '../infra/redis/redis.service.js'
 import { SESSION_STATUSES, type SessionStatus } from '../types/dto.js'
 
 import { ACCOUNT_SETTING_CALLS } from './account-settings.js'
+import { streamKey } from './event-pipeline.keys.js'
 import { EventPipelineService } from './event-pipeline.service.js'
 import { logoutReasonLabel } from './logout-diagnostics.js'
 import {
@@ -35,6 +36,7 @@ import {
   purgeExpiredQuarantine,
   quarantineSavedLogin,
   restoreSavedLogin,
+  sweepProbeProfiles,
   wasQuarantinedWithin
 } from './saved-login.js'
 import { WaAuthStalledError, WaProfileLockedError } from './wa-errors.js'
@@ -48,10 +50,21 @@ import {
 
 const RECONNECT_BASE_DELAY_MS = 5000
 const RECONNECT_MAX_DELAY_MS = 300_000
+// What is retried until it works: a row that could not be written, the Redis data of a deleted session
+const RETRY_BASE_DELAY_MS = 5000
+const RETRY_MAX_DELAY_MS = 300_000
+// Sent as Retry-After with the refusals of a command that met a dependency that does not answer
+const RETRY_AFTER_SECONDS = 5
+// A probe lives for seconds; a profile this old was left by a gateway that died while one ran
+const PROBE_PROFILE_MAX_AGE_MS = 3_600_000
+// How often a running gateway removes the quarantined logins whose time is over
+const QUARANTINE_PURGE_INTERVAL_MS = 6 * 3_600_000
 // Destroying a browser that hangs must not hold the session (or the shutdown) for ever
 const CALL_TIMEOUT_MS = 15_000
 // What the shutdown gives all the clients to come down; a browser still up then ends with the process
 export const SHUTDOWN_SESSIONS_MS = 4000
+// What it then gives the rows that could not be written before
+export const SHUTDOWN_SAVE_MS = 1000
 const REDIS_TIMEOUT_MS = 5000
 const DB_TIMEOUT_MS = 5000
 const SCAN_COUNT = 200
@@ -150,6 +163,14 @@ const BROWSER_RECOVERY_CODES: ReadonlySet<string> = new Set([
 
 const errorKind = (error: unknown): string => (error instanceof Error ? error.name : typeof error)
 
+// The patch without the fields that `written` has already put in the row
+const overwrite = (patch: SessionPatch, written: SessionPatch): SessionPatch =>
+  Object.fromEntries(Object.entries(patch).filter(([key]) => !(key in written)))
+
+// What `written` says about the fields the patch also has
+const overlap = (patch: SessionPatch, written: SessionPatch): SessionPatch =>
+  Object.fromEntries(Object.entries(written).filter(([key]) => key in patch))
+
 const parseSettings = (settings: unknown): SessionSettings => {
   const parsed = SessionSettings.safeParse(settings)
   return parsed.success ? parsed.data : {}
@@ -167,11 +188,18 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
   private readonly statuses = new Map<string, SessionStatus>()
   private readonly chains = new Map<string, Promise<void>>()
   private readonly removedListeners = new Set<(sessionId: string) => Promise<void>>()
+  private readonly discardListeners = new Set<(sessionId: string) => Promise<void>>()
+  // The fields of a session row that a failed write left out, until a later write carries them
+  private readonly unsaved = new Map<string, SessionPatch>()
+  private readonly retryTimers = new Map<string, NodeJS.Timeout>()
+  // The write of a row that is on its way, and what somebody else wrote over its fields meanwhile
+  private readonly flights = new Map<string, { fields: SessionPatch; newer: SessionPatch }>()
   private shuttingDown = false
   // Ends each probe browser that waits for a QR code (as "no"), so a shutdown does not wait for them;
   // several sessions can probe at the same time
   private readonly probeAborters = new Set<() => void>()
   private restoreTimer: NodeJS.Timeout | undefined
+  private purgeTimer: NodeJS.Timeout | undefined
   private wakeRestore: (() => void) | undefined
   // The read of every session row into `statuses`, shared by the boot and `whenLoaded`; cleared on a
   // failure so the next caller reads again
@@ -190,6 +218,10 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
 
   // Does not block the application: the sessions start one after another in the background
   onApplicationBootstrap(): void {
+    this.purgeTimer = setInterval(() => {
+      void this.purgeQuarantine()
+    }, QUARANTINE_PURGE_INTERVAL_MS)
+    this.purgeTimer.unref()
     void this.restore().catch((error: unknown) => {
       this.logger.error(`Restoring the sessions failed (${errorKind(error)})`)
     })
@@ -200,7 +232,10 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
     this.shuttingDown = true
     for (const abort of [...this.probeAborters]) abort()
     clearTimeout(this.restoreTimer)
+    clearInterval(this.purgeTimer)
     this.wakeRestore?.()
+    for (const timer of this.retryTimers.values()) clearTimeout(timer)
+    this.retryTimers.clear()
     // Through the queue of each session, behind a start or a drop that is in flight
     // Bounded: a browser that will not close must not keep the `seq` bounds from being saved
     try {
@@ -217,6 +252,23 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
       this.logger.error(`Not every session came down (${errorKind(error)})`)
     }
     this.runtimes.clear()
+    // One last try for the rows that are behind: after this process nobody remembers them. Bounded
+    // too: a session whose teardown was left behind still holds its queue
+    try {
+      await withTimeout(
+        Promise.all(
+          [...this.unsaved.keys()].map(id =>
+            this.exclusive(id, async () => {
+              await this.save(id, {})
+            })
+          )
+        ),
+        SHUTDOWN_SAVE_MS,
+        'session rows shutdown'
+      )
+    } catch (error: unknown) {
+      this.logger.error(`Not every session row was saved (${errorKind(error)})`)
+    }
     // Then the pipelines and the `seq` bounds, while the database is still open (Nest closes the
     // connections in `onApplicationShutdown`, after every `beforeApplicationShutdown`)
     await this.pipeline.closeAll()
@@ -230,6 +282,7 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
         throw new ConflictError('SESSION_ALREADY_EXISTS', `Session ${id} already exists`)
       }
       this.assertCapacity(id)
+      await this.discardBeforeCreate(id)
       const session = await this.sessions.create({ id, ...options })
       this.setKnownStatus(id, session.status)
       return session
@@ -243,7 +296,11 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
       if (this.runtimes.has(id) || this.shuttingDown) return session
       this.assertCapacity(id)
       // Starting on purpose undoes a stop or a logout: the session comes back at the next boot
-      if (!session.autoStart) await this.sessions.update(id, { autoStart: true })
+      const behind = this.unsaved.get(id)
+      if (!session.autoStart || behind) {
+        await this.sessions.update(id, { ...behind, autoStart: true })
+        this.saved(id)
+      }
       const runtime = this.newRuntime(id, options.pairingPhoneNumber)
       await this.launch(id, runtime, session)
       return (await this.sessions.findById(id)) ?? session
@@ -254,7 +311,11 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
   stop(id: string): Promise<Session> {
     return this.exclusive(id, async () => {
       await this.requireRow(id)
-      return this.halt(id, 'stopped', { autoStart: false })
+      await this.end(id, 'stopped', { autoStart: false })
+      // Before the read of the row: a database that cannot even be read must not hide that the stop
+      // is not saved
+      this.assertSaved(id)
+      return this.requireRow(id)
     })
   }
 
@@ -302,18 +363,9 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
       this.statuses.delete(id)
       if (this.builds.delete(id)) this.refreshBuildGauge()
       this.refreshGauge()
-      this.pipeline.forget(id)
-      await this.deleteRedisKeys(id)
-      // Every listener hears of it, whatever the others do; the first failure fails the call afterwards
-      let failure: { error: unknown } | undefined
-      for (const listener of this.removedListeners) {
-        try {
-          await listener(id)
-        } catch (error: unknown) {
-          failure ??= { error }
-        }
-      }
-      if (failure !== undefined) throw failure.error
+      this.saved(id)
+      await this.discardAfterDelete(id, 1)
+      await this.notifyRemoved(id)
     })
   }
 
@@ -328,7 +380,7 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
     if (!isSessionId(id)) return undefined
     try {
       return await quarantineSavedLogin(this.config.WWEBJS_DATA_PATH, id, new Date(), {
-        removed: true
+        origin: 'removed'
       })
     } catch (error: unknown) {
       this.logger.error(`[${id}] Moving the saved login to quarantine failed (${errorKind(error)})`)
@@ -360,11 +412,38 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
     }
   }
 
-  // For the services that keep something per session (the send queue): they hear of a deleted session
-  // after its row and keys are gone. A listener that throws fails the deletion call, not the deletion; the others still run.
+  // Told of a deleted session after its row is gone. The deletion has happened, so a listener that
+  // throws is logged; the others still run.
   onRemoved(listener: (sessionId: string) => Promise<void>): () => void {
     this.removedListeners.add(listener)
     return () => this.removedListeners.delete(listener)
+  }
+
+  private async notifyRemoved(id: string): Promise<void> {
+    for (const listener of this.removedListeners) {
+      try {
+        await listener(id)
+      } catch (error: unknown) {
+        this.logger.error(`[${id}] A listener of the deleted session failed (${errorKind(error)})`)
+      }
+    }
+  }
+
+  // For the services that keep something per session (the send queue): they discard what they hold
+  // for an id when its session is deleted, and again before a session is created with it. A listener
+  // that throws makes the discard fail; the others still run.
+  onDiscard(listener: (sessionId: string) => Promise<void>): () => void {
+    this.discardListeners.add(listener)
+    return () => this.discardListeners.delete(listener)
+  }
+
+  // Somebody else wrote these fields of the row: what a failed write had for them is older. A write
+  // that is on its way holds a copy, so the new values are noted for when it ends.
+  superseded(id: string, fields: SessionPatch): void {
+    const behind = this.unsaved.get(id)
+    if (behind) this.unsaved.set(id, overwrite(behind, fields))
+    const flight = this.flights.get(id)
+    if (flight) Object.assign(flight.newer, overlap(flight.fields, fields))
   }
 
   resetState(id: string): Promise<void> {
@@ -650,17 +729,21 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
   }
 
   // Ends the run of a session, whether or not it has one
-  private async halt(
-    id: string,
-    status: SessionStatus,
-    patch: SessionPatch = {}
-  ): Promise<Session> {
+  private async end(id: string, status: SessionStatus, patch: SessionPatch): Promise<void> {
     const runtime = this.runtimes.get(id)
     if (runtime) {
       await this.teardown(id, runtime)
       this.runtimes.delete(id)
     }
     await this.transition(id, status, patch)
+  }
+
+  private async halt(
+    id: string,
+    status: SessionStatus,
+    patch: SessionPatch = {}
+  ): Promise<Session> {
+    await this.end(id, status, patch)
     return this.requireRow(id)
   }
 
@@ -672,18 +755,31 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
     const client = this.runtimes.get(id)?.client
     if (this.statuses.get(id) === 'ready' && client) {
       await withTimeout(client.logout(), CALL_TIMEOUT_MS, 'logout')
-      return this.markLoggedOut(id, client)
+      await this.deleteLoggedOut(id, client)
+    } else {
+      await this.forgetAccount(id)
     }
-    const session = await this.halt(id, 'created', FORGOTTEN_ACCOUNT)
+    this.assertSaved(id)
+    return this.requireRow(id)
+  }
+
+  // Ends the run and moves the saved login aside, so the next start asks for a QR code. Also what a
+  // LOGOUT from WhatsApp does: the library deletes its folder then, and whatever it leaves is kept
+  // for the quarantine time like every other login the gateway gives up.
+  private async forgetAccount(id: string, origin?: 'logged-out'): Promise<void> {
+    await this.end(id, 'created', FORGOTTEN_ACCOUNT)
     try {
-      await quarantineSavedLogin(this.config.WWEBJS_DATA_PATH, id)
+      await quarantineSavedLogin(
+        this.config.WWEBJS_DATA_PATH,
+        id,
+        new Date(),
+        origin === undefined ? {} : { origin }
+      )
     } catch (error: unknown) {
       this.logger.warn(`[${id}] Moving the saved login to quarantine failed (${errorKind(error)})`)
       // The login is still where it was: the person is told, the next start would reuse it
       await this.transition(id, 'created', { lastError: LOGIN_NOT_MOVED_MESSAGE })
-      return this.requireRow(id)
     }
-    return session
   }
 
   // After SESSION_INITIALIZE_MAX_ATTEMPTS starts that all stalled on the login, in two steps. First a
@@ -792,6 +888,19 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
     }
   }
 
+  private async sweepProbes(sessionIds: readonly string[]): Promise<void> {
+    try {
+      const removed = await sweepProbeProfiles(
+        this.config.WWEBJS_DATA_PATH,
+        PROBE_PROFILE_MAX_AGE_MS,
+        sessionIds
+      )
+      if (removed > 0) this.logger.warn(`Removed ${removed} probe profile(s) left behind`)
+    } catch (error: unknown) {
+      this.logger.warn(`Removing old probe profiles failed (${errorKind(error)})`)
+    }
+  }
+
   private async logoutBestEffort(id: string, runtime: Runtime): Promise<void> {
     if (!runtime.client) return
     try {
@@ -804,17 +913,13 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
   // Ends the run, then deletes the saved login with the client that ran it (it needs no browser, and
   // the browser must be gone first). A login that cannot be deleted is logged: the next start then
   // fails at the cap, with the reason in `lastError`.
-  private async markLoggedOut(
-    id: string,
-    client: WhatsAppClientPort | undefined
-  ): Promise<Session> {
-    const session = await this.halt(id, 'created', FORGOTTEN_ACCOUNT)
+  private async deleteLoggedOut(id: string, client: WhatsAppClientPort): Promise<void> {
+    await this.end(id, 'created', FORGOTTEN_ACCOUNT)
     try {
-      await withTimeout(client?.discardAuth() ?? Promise.resolve(), CALL_TIMEOUT_MS, 'discardAuth')
+      await withTimeout(client.discardAuth(), CALL_TIMEOUT_MS, 'discardAuth')
     } catch (error: unknown) {
       this.logger.warn(`[${id}] Deleting the saved login failed (${errorKind(error)})`)
     }
-    return session
   }
 
   // ---- Client events ---------------------------------------------------------------------------
@@ -867,7 +972,7 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
             reason: logoutReasonLabel(runtime.client?.lastLogoutReason())
           })
           // The login on disk is dead too: a browser started on it never reaches the QR code
-          await this.markLoggedOut(id, runtime.client)
+          await this.forgetAccount(id, 'logged-out')
         } else {
           await this.reconnect(id, runtime, `disconnected (${event.data.reason})`)
         }
@@ -916,7 +1021,7 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
       this.logger.warn(`[${id}] Reading the account failed (${errorKind(error)})`)
     }
     const row = await this.sessions.findById(id)
-    if (row && !row.linkedAt) patch.linkedAt = new Date()
+    if (row && !{ ...row, ...this.unsaved.get(id) }.linkedAt) patch.linkedAt = new Date()
     await this.transition(id, 'ready', patch)
     await this.recordBuild(id, runtime, client)
     await this.applySettings(id, client, parseSettings(row?.settings))
@@ -947,6 +1052,7 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
     const rows = await this.loadRows()
     // Not awaited: cleaning old files must not delay the sessions
     void this.purgeQuarantine()
+    void this.sweepProbes(rows.map(row => row.id))
     const toStart = rows.filter(row => row.autoStart && row.linkedAt)
     await this.settleStaleStatuses(rows.filter(row => !toStart.includes(row)))
     for (const [index, row] of toStart.entries()) {
@@ -984,7 +1090,8 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
   // ---- State -----------------------------------------------------------------------------------
 
   // Writes the status, then tells the consumers; a failure of either is logged and never undoes
-  // the move, since the client has already made it. Nothing happens when nothing changed.
+  // the move, since the client has already made it (a failed write is retried, and a command that
+  // must reach the row asks `assertSaved`). Nothing happens when nothing changed.
   private async transition(
     id: string,
     status: SessionStatus,
@@ -993,15 +1100,7 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
   ): Promise<void> {
     const previous = this.statuses.get(id)
     if (previous === status && Object.keys(patch).length === 0) return
-    try {
-      await withTimeout(
-        this.sessions.update(id, { ...patch, status }),
-        DB_TIMEOUT_MS,
-        'session update'
-      )
-    } catch (error: unknown) {
-      this.logger.error(`[${id}] Saving the status ${status} failed (${errorKind(error)})`)
-    }
+    await this.save(id, { ...patch, status })
     this.setKnownStatus(id, status)
     if (previous === undefined || previous === status) return
     try {
@@ -1013,6 +1112,125 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
     } catch (error: unknown) {
       this.logger.warn(`[${id}] Publishing session_status failed (${errorKind(error)})`)
     }
+  }
+
+  // Writes the row, together with whatever an earlier write left out. False when it failed: the
+  // fields are kept and written again later.
+  private async save(id: string, patch: SessionPatch, attempt = 1): Promise<boolean> {
+    const fields = { ...this.unsaved.get(id), ...patch }
+    const flight = { fields, newer: {} as SessionPatch }
+    this.flights.set(id, flight)
+    try {
+      await withTimeout(this.sessions.update(id, fields), DB_TIMEOUT_MS, 'session update')
+    } catch (error: unknown) {
+      this.logger.error(
+        `[${id}] Saving the status ${fields.status ?? 'of the session'} failed (${errorKind(error)}); it is retried`
+      )
+      this.keepUnsaved(id, { ...fields, ...flight.newer }, attempt)
+      return false
+    } finally {
+      this.flights.delete(id)
+    }
+    // This write may have landed after the newer one: those fields are written once more
+    if (Object.keys(flight.newer).length > 0) this.keepUnsaved(id, flight.newer, 1)
+    else this.saved(id)
+    return true
+  }
+
+  private keepUnsaved(id: string, fields: SessionPatch, attempt: number): void {
+    this.unsaved.set(id, fields)
+    this.retryLater(`save:${id}`, id, attempt, async () => {
+      if (this.unsaved.has(id)) await this.save(id, {}, attempt + 1)
+    })
+  }
+
+  private saved(id: string): void {
+    this.unsaved.delete(id)
+    this.cancelRetry(`save:${id}`)
+  }
+
+  // For a command whose effect must outlive this process: a stop or a logout that is only in memory
+  // would be undone by the next boot, so the caller is not told that it worked
+  private assertSaved(id: string): void {
+    if (!this.unsaved.has(id)) return
+    throw new ServiceBusyError(
+      'DATABASE_UNAVAILABLE',
+      RETRY_AFTER_SECONDS,
+      true,
+      'The session was changed, but the database did not take it; the gateway keeps trying to write it. Repeat the call to confirm'
+    )
+  }
+
+  // ---- What is retried -------------------------------------------------------------------------
+
+  // Runs `task` later, in the queue of the session, with a longer wait after each attempt. A newer
+  // retry of the same key replaces the one that waits.
+  private retryLater(key: string, id: string, attempt: number, task: () => Promise<void>): void {
+    this.cancelRetry(key)
+    if (this.shuttingDown) return
+    const delayMs = backoffCeilingMs(attempt, RETRY_BASE_DELAY_MS, RETRY_MAX_DELAY_MS)
+    this.retryTimers.set(
+      key,
+      setTimeout(() => {
+        this.retryTimers.delete(key)
+        this.run(id, 'Retrying', () => (this.shuttingDown ? Promise.resolve() : task()))
+      }, delayMs)
+    )
+  }
+
+  private cancelRetry(key: string): void {
+    clearTimeout(this.retryTimers.get(key))
+    this.retryTimers.delete(key)
+  }
+
+  // Removes what Redis holds for an id: `seq:<id>`, `dedupe:<id>:*` and whatever the listeners keep
+  // (the send queue and the policy state). Every part is tried; the first failure is thrown.
+  private async discardLeftovers(id: string): Promise<void> {
+    let failure: { error: unknown } | undefined
+    // The keys go last: closing a send lane can still publish for the id, which writes them again
+    for (const discard of [...this.discardListeners, () => this.deleteRedisKeys(id)]) {
+      try {
+        await discard(id)
+      } catch (error: unknown) {
+        failure ??= { error }
+      }
+    }
+    // And the count of `seq` in memory, which such a publish would have kept alive
+    this.pipeline.forget(id)
+    if (failure !== undefined) throw failure.error
+  }
+
+  // The row is gone, so the session is deleted whatever Redis does; what could not be discarded is
+  // retried until it is, or until a session is created with the id (which discards first)
+  private async discardAfterDelete(id: string, attempt: number): Promise<void> {
+    try {
+      if (await this.sessions.findById(id)) return
+      await this.discardLeftovers(id)
+    } catch (error: unknown) {
+      this.logger.error(
+        `[${id}] Discarding the Redis data of the deleted session failed (${errorKind(error)}); it is retried`
+      )
+      this.retryLater(`discard:${id}`, id, attempt, () => this.discardAfterDelete(id, attempt + 1))
+    }
+  }
+
+  // A session never starts from what an earlier one with its id left: queued messages would be sent
+  // by it, and its budgets and sequence numbers would be taken over
+  private async discardBeforeCreate(id: string): Promise<void> {
+    try {
+      await this.discardLeftovers(id)
+    } catch (error: unknown) {
+      this.logger.error(
+        `[${id}] Discarding old Redis data before the create failed (${errorKind(error)})`
+      )
+      throw new ServiceBusyError(
+        'QUEUE_UNAVAILABLE',
+        RETRY_AFTER_SECONDS,
+        true,
+        'The session was not created: Redis did not discard what an earlier session with this id may have left'
+      )
+    }
+    this.cancelRetry(`discard:${id}`)
   }
 
   private setKnownStatus(id: string, status: SessionStatus): void {
@@ -1136,27 +1354,24 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
     })
   }
 
-  // Removes `seq:<id>` and `dedupe:<id>:*`, so a session created again under the same id starts clean
+  // `seq:<id>`, `events:<id>` and `dedupe:<id>:*`
   private async deleteRedisKeys(id: string): Promise<void> {
-    try {
-      const client = this.redis.client
-      const keys = [`seq:${id}`]
-      // The dedupe keys, and the parked events, which hold message content
-      for (const pattern of [`dedupe:${id}:*`, `parked:${id}:*`]) {
-        let cursor = '0'
-        do {
-          const [next, found] = await withTimeout(
-            client.scan(cursor, 'MATCH', pattern, 'COUNT', SCAN_COUNT),
-            REDIS_TIMEOUT_MS,
-            'redis scan'
-          )
-          cursor = next
-          keys.push(...found)
-        } while (cursor !== '0')
-      }
-      await withTimeout(client.del(...keys), REDIS_TIMEOUT_MS, 'redis del')
-    } catch (error: unknown) {
-      this.logger.warn(`[${id}] Deleting the Redis keys failed (${errorKind(error)})`)
+    const client = this.redis.client
+    // `events:<id>` is the replay stream: it holds whole events, message bodies included
+    const keys = [`seq:${id}`, streamKey(id)]
+    // The dedupe keys, and the parked events, which hold message content
+    for (const pattern of [`dedupe:${id}:*`, `parked:${id}:*`]) {
+      let cursor = '0'
+      do {
+        const [next, found] = await withTimeout(
+          client.scan(cursor, 'MATCH', pattern, 'COUNT', SCAN_COUNT),
+          REDIS_TIMEOUT_MS,
+          'redis scan'
+        )
+        cursor = next
+        keys.push(...found)
+      } while (cursor !== '0')
     }
+    await withTimeout(client.del(...keys), REDIS_TIMEOUT_MS, 'redis del')
   }
 }
