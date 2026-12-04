@@ -16,7 +16,12 @@ import { ALL_EVENTS, EventBusService } from '../whatsapp/event-bus.service.js'
 import { type DeliveryEnvelope, DeliveryQueueService } from './delivery-queue.service.js'
 import { HeldEventQueueService } from './held-event-queue.service.js'
 import { WebhookMediaService } from './webhook-media.service.js'
-import { REDACTED_EVENTS, redactForStorage, shapeForWebhook } from './webhook-payload.js'
+import {
+  REDACTED_EVENTS,
+  payloadOptions,
+  redactForStorage,
+  shapeForWebhook
+} from './webhook-payload.js'
 import { WebhookService } from './webhook.service.js'
 
 const NOT_QUEUED = 'The delivery could not be queued'
@@ -196,15 +201,7 @@ export class WebhookDispatcherService implements OnModuleInit, OnModuleDestroy {
   ): Promise<void> {
     let envelope: DeliveryEnvelope
     try {
-      envelope = shapeForWebhook(
-        event,
-        {
-          includeRaw: webhook.includeRaw ?? this.config.INCLUDE_RAW,
-          mediaMode: webhook.mediaMode,
-          inlineMediaMaxBytes: this.config.WEBHOOK_INLINE_MEDIA_MAX_BYTES
-        },
-        inline
-      )
+      envelope = shapeForWebhook(event, payloadOptions(webhook, this.config), inline)
     } catch (error: unknown) {
       // An event nobody can read must not stop the other webhooks, nor reject: the bus has no one to tell
       this.fail(event, `Delivery to webhook ${webhook.id} could not be built`, error)
