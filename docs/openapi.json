@@ -1643,7 +1643,7 @@
             }
           },
           "503": {
-            "description": "**DATABASE_UNAVAILABLE**: Postgres cannot be reached or dropped the connection, so the request could not be served. Wait the seconds in the Retry-After header and repeat it; the gateway reconnects by itself. A write whose connection dropped mid-statement may have taken effect, so repeat it with an Idempotency-Key where the route takes one (or check the result first).\n\n**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "description": "**DATABASE_UNAVAILABLE**: Postgres cannot be reached, dropped the connection or did not answer in time, so the request could not be served. Wait the seconds in the Retry-After header and repeat it; the gateway reconnects by itself. A write whose connection dropped or timed out mid-statement may have taken effect, so repeat it with an Idempotency-Key where the route takes one (or check the result first).\n\n**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",
@@ -1924,7 +1924,7 @@
             }
           },
           "503": {
-            "description": "**DATABASE_UNAVAILABLE**: Postgres cannot be reached or dropped the connection, so the request could not be served. Wait the seconds in the Retry-After header and repeat it; the gateway reconnects by itself. A write whose connection dropped mid-statement may have taken effect, so repeat it with an Idempotency-Key where the route takes one (or check the result first).\n\n**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "description": "**DATABASE_UNAVAILABLE**: Postgres cannot be reached, dropped the connection or did not answer in time, so the request could not be served. Wait the seconds in the Retry-After header and repeat it; the gateway reconnects by itself. A write whose connection dropped or timed out mid-statement may have taken effect, so repeat it with an Idempotency-Key where the route takes one (or check the result first).\n\n**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before the request is repeated.",

@@ -106,6 +106,9 @@ export const envSchema = z
       .default('info')
       .describe('Minimum level written by the logger'),
     DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }).describe('PostgreSQL connection string'),
+    DATABASE_QUERY_TIMEOUT_MS: count(30000, { min: 1000, max: 600000 }).describe(
+      'Milliseconds a query of the gateway waits for Postgres before it fails as an outage (503 DATABASE_UNAVAILABLE); without it a database that stops answering with its connections open holds every query. Whether the statement ran is then unknown. Migrations are not bound by it'
+    ),
     REDIS_URL: z.url({ protocol: /^rediss?$/ }).describe('Redis connection string'),
     REDIS_CONNECT_TIMEOUT_MS: count(15000, { min: 1 }).describe(
       'Milliseconds the gateway waits for Redis at start before it exits with an error; once it runs, a lost connection is retried without a limit'
