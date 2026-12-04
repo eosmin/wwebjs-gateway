@@ -137,6 +137,8 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
   private unsubscribeRemoved: (() => void) | undefined
   private lastStamp = 0
   private closing = false
+  // One drain for the shutdown and the module hook: a second one would wait for the same jobs again
+  private drained: Promise<void> | undefined
   // Sends without a key whose add was not confirmed in time: their caller was told to check before
   // sending again, so the job must never go out if it landed. One instance by design, so memory.
   private readonly abandoned = new Set<string>()
@@ -177,7 +179,12 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
 
   // The workers finish or yield their job. The graceful shutdown calls it before Nest destroys the
   // modules, while the webhook and socket consumers still hear the result of a drained send.
-  async drain(): Promise<void> {
+  drain(): Promise<void> {
+    this.drained ??= this.closeLanes()
+    return this.drained
+  }
+
+  private async closeLanes(): Promise<void> {
     this.closing = true
     this.unsubscribeRemoved?.()
     const lanes = await Promise.all([...this.lanes.values()].map(lane => lane.catch(() => null)))

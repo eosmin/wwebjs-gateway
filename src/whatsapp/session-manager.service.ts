@@ -50,6 +50,8 @@ const RECONNECT_BASE_DELAY_MS = 5000
 const RECONNECT_MAX_DELAY_MS = 300_000
 // Destroying a browser that hangs must not hold the session (or the shutdown) for ever
 const CALL_TIMEOUT_MS = 15_000
+// What the shutdown gives all the clients to come down; a browser still up then ends with the process
+export const SHUTDOWN_SESSIONS_MS = 4000
 const REDIS_TIMEOUT_MS = 5000
 const DB_TIMEOUT_MS = 5000
 const SCAN_COUNT = 200
@@ -200,11 +202,20 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
     clearTimeout(this.restoreTimer)
     this.wakeRestore?.()
     // Through the queue of each session, behind a start or a drop that is in flight
-    await Promise.all(
-      [...this.runtimes].map(([id, runtime]) =>
-        this.exclusive(id, () => this.teardown(id, runtime))
+    // Bounded: a browser that will not close must not keep the `seq` bounds from being saved
+    try {
+      await withTimeout(
+        Promise.all(
+          [...this.runtimes].map(([id, runtime]) =>
+            this.exclusive(id, () => this.teardown(id, runtime))
+          )
+        ),
+        SHUTDOWN_SESSIONS_MS,
+        'sessions shutdown'
       )
-    )
+    } catch (error: unknown) {
+      this.logger.error(`Not every session came down (${errorKind(error)})`)
+    }
     this.runtimes.clear()
     // Then the pipelines and the `seq` bounds, while the database is still open (Nest closes the
     // connections in `onApplicationShutdown`, after every `beforeApplicationShutdown`)

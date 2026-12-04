@@ -333,12 +333,12 @@ describe('setupDocs', () => {
     expect(JSON.stringify(operation?.requestBody)).not.toContain('example')
   })
 
-  it('leaves a route outside the registry as Nest generated it, plus the global 429', async () => {
+  it('leaves a route outside the registry as Nest generated it, plus the global 429 and 503', async () => {
     const operation = (await fetchDocument()).paths['/v1/plain']?.get
 
     expect(operation?.operationId).toBe('PlainController.plain')
     expect(operation).not.toHaveProperty('x-scope')
-    expect(Object.keys(operation?.responses ?? {})).toEqual(['200', '429'])
+    expect(Object.keys(operation?.responses ?? {})).toEqual(['200', '429', '503'])
   })
 
   it('does not mount /docs when ENABLE_DOCS is false', async () => {

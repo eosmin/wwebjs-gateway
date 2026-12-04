@@ -41,7 +41,7 @@ The same as everywhere ([config-reference](config-reference.md)); the platform's
 
 ## Restarts and deploys
 
-A deploy restarts the process: it stops accepting traffic, ends within 30 seconds, and the new process
+A deploy restarts the process: it refuses new requests (`503 SHUTTING_DOWN`), ends within 30 seconds, and the new process
 runs the migrations, listens and restores the sessions one after another
 (`SESSION_START_STAGGER_MS`), with no QR code when the volume is intact ([sessions](sessions.md)). Sends
 accepted before the restart wait in Redis and continue ([send-queue](send-queue.md)). A deploy that

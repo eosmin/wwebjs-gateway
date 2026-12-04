@@ -49,7 +49,8 @@ const MIN_LOCK_MS = 30_000
 // The lock covers the address check (5 s), the request and the write of the row, and BullMQ renews
 // it while the job runs; this is the margin before a job counts as stalled
 const LOCK_MARGIN_MS = 20_000
-const CLOSE_TIMEOUT_MS = 30_000
+// Short: an attempt cut here stalls and is made again (at least once), and the shutdown has 30 s in all
+const CLOSE_TIMEOUT_MS = 3000
 const PING_EVENT = 'ping'
 // The write of an attempt is tried this many times in all, with a short, jittered pause between them
 // (up to 100 ms, then up to 200 ms; the 400 ms cap is never reached with three tries): the job
@@ -143,6 +144,11 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
 
   // Before Redis closes. close() waits for the attempts in hand; one stuck must not hold the shutdown.
   async onModuleDestroy(): Promise<void> {
+    await this.stop()
+  }
+
+  // The shutdown calls it beside the other consumers; a second call does nothing
+  async stop(): Promise<void> {
     const worker = this.worker
     this.worker = undefined
     if (worker === undefined) return

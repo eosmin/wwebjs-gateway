@@ -30,7 +30,7 @@ import type { RedisService } from '../infra/redis/redis.service.js'
 import type { SessionStatus } from '../types/dto.js'
 
 import type { EventPipelineService } from './event-pipeline.service.js'
-import { SessionManager, type RunRef } from './session-manager.service.js'
+import { SHUTDOWN_SESSIONS_MS, SessionManager, type RunRef } from './session-manager.service.js'
 import { WaAuthStalledError, WaOperationError, WaProfileLockedError } from './wa-errors.js'
 
 const NOW = new Date('2026-10-28T12:00:00.000Z')
@@ -1355,6 +1355,22 @@ describe('SessionManager boot and shutdown', () => {
     await expect(built.manager.whenLoaded()).rejects.toThrow('db down')
     await expect(built.manager.whenLoaded()).resolves.toBeUndefined()
     expect(built.manager.status('a')).toBeDefined()
+  })
+
+  it('does not let a browser that will not close hold up the end of the shutdown', async () => {
+    const built = build()
+    built.sessions.seed({ id: ID })
+    const client = await startSession(built)
+    await makeReady(built, client)
+    client.script('destroy', () => new Promise<void>(() => undefined))
+    let ended = false
+
+    const shutdown = built.manager.beforeApplicationShutdown().then(() => (ended = true))
+    await jest.advanceTimersByTimeAsync(SHUTDOWN_SESSIONS_MS)
+
+    expect(ended).toBe(true)
+    expect(built.pipeline.closeAll).toHaveBeenCalled()
+    await shutdown
   })
 
   it('destroys every client at shutdown without logging out and stops the restore', async () => {

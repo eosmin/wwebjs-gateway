@@ -50,9 +50,12 @@ interface ErrorResponse {
 
 const TOO_MANY_REQUESTS = 429
 // The global rate limit (RateLimitGuard, an APP_GUARD) runs before every route, the public ones and a
-// request with no key included, so every operation can answer it; it is not the business of each
-// @WaOperation to say so
-const EVERY_OPERATION_ERRORS: readonly ErrorCode[] = [ErrorCode.RATE_LIMITED]
+// request with no key included, and a gateway that is stopping refuses before any route; every
+// operation can answer both, so it is not the business of each @WaOperation to say so
+const EVERY_OPERATION_ERRORS: readonly ErrorCode[] = [
+  ErrorCode.RATE_LIMITED,
+  ErrorCode.SHUTTING_DOWN
+]
 // What a 429 carries besides the body: the seconds to wait, from the throttler and from the send queue
 const RETRY_AFTER_HEADERS: NonNullable<ErrorResponse['headers']> = {
   'Retry-After': {

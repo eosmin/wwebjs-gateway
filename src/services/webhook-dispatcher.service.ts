@@ -21,7 +21,7 @@ import { WebhookService } from './webhook.service.js'
 
 const NOT_QUEUED = 'The delivery could not be queued'
 
-const DRAIN_TIMEOUT_MS = 5000
+const DRAIN_TIMEOUT_MS = 4500
 // A database that is there but does not answer must not keep an event in memory only: past this it is
 // held. Below the drain, so a shutdown during such a freeze still holds what it was dispatching.
 export const WEBHOOK_LIST_TIMEOUT_MS = 3000
