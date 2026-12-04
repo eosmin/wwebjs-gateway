@@ -1,8 +1,9 @@
 # Deploying on a VPS
 
-What the gateway needs from a server, and what the repository provides for it today. **The production
-deployment files and their verification are not available yet: they come with step 11 of the plan** (see
-"Not available yet" below). This guide does not describe files, scripts or commands that do not exist, and
+What the gateway needs from a server, and what the repository provides for it today: the image and
+`docker-compose.prod.yml`. **The reverse proxy configuration, the backup script and a verification on a
+real server are not available yet: they come with step 11 of the plan** (see "Not available yet" below).
+This guide does not describe files, scripts or commands that do not exist, and
 it does not choose a host: the hosting is an open decision of the owner (`docs/TDD.md` §11). For the same
 requirements on a managed platform, read [deploy-railway](deploy-railway.md); for what to keep and how to
 restore it, read [backup-restore](backup-restore.md).
@@ -52,6 +53,56 @@ docker build --build-arg APT_CACHE_BUST="$(date -u +%G-W%V)" .
 Never add `--privileged`, capabilities, the Docker socket or a folder of the host, and restrict the
 outgoing traffic where you can.
 
+## The production stack
+
+`docker-compose.prod.yml` runs the gateway, PostgreSQL and Redis on one server. It needs Docker Engine 28
+or later (older engines let other machines of the local network reach a port published on the loopback)
+with the Compose plugin.
+
+1. In the root of the repository, create `.env.production.local` readable by its owner only
+   (`install -m 600 deploy/prod.env.example .env.production.local`) and fill the required values. Git and
+   Docker ignore the file. A variable of the same name exported in your shell wins over it.
+2. Build and start. Every command on this file needs both `--env-file` and `APT_CACHE_BUST`:
+
+   ```bash
+   export APT_CACHE_BUST="$(date -u +%G-W%V)"
+   docker compose --env-file .env.production.local -f docker-compose.prod.yml up -d --build --wait
+   ```
+
+3. Point a reverse proxy **of the same server** at `127.0.0.1:3000` (`API_PORT` moves it) and set
+   `TRUST_PROXY_HOPS=1`.
+
+What the file does:
+
+| Piece | What it does |
+| ----- | ------------ |
+| `api` | Read-only root, tmpfs on `/tmp`, no capabilities, `no-new-privileges`, 1 GB of `/dev/shm`, the volume `gateway-data` on `/data`, 40 s to stop |
+| Ports | Only the gateway publishes one, on `127.0.0.1`. PostgreSQL and Redis publish none |
+| Networks | `backend` has no route out and holds PostgreSQL and Redis; the gateway is also on `edge`, its way out |
+| Redis | A password (`REDIS_PASSWORD`), AOF, `--maxmemory ${REDIS_MAXMEMORY}` and `noeviction`. **Never an `allkeys-*` or `volatile-*` policy** ([webhooks](webhooks.md#redis-for-the-queues)) |
+| Healthcheck | Healthy means `/ready` answers `200` **and** the disk of `/data` has `DATA_MIN_FREE_MB` free (1024 MB by default) |
+| Fixed settings | `NODE_ENV=production`, `ENABLE_DOCS=false`, host, port, the connection strings and the paths of the data win over the env file |
+| Restart and logs | `unless-stopped`; the logs rotate at 10 MB, five files |
+
+- **Unhealthy is a state, not an action:** Docker does not restart the container for it, and nothing
+  notifies you. Watch `docker compose … ps`, or `/ready` and the disk from your own monitoring.
+- **Sizing `REDIS_MAXMEMORY`:** well above `SEND_QUEUE_MAX_BYTES_TOTAL` (256 MiB by default), with room
+  for the deliveries, which have no byte budget. Leave the host memory for the browsers, PostgreSQL and
+  the copy Redis makes while it rewrites its AOF.
+- **`POSTGRES_PASSWORD`** is applied when the database is created. Changing the file later does not change
+  the database: run `ALTER ROLE gateway PASSWORD …` too.
+- **Outgoing traffic is not restricted:** Compose cannot filter by destination, and the browser can reach
+  whatever the container can, including the metadata address of a cloud server (`169.254.169.254`) and
+  private networks around the server, and the services of the server itself. Close them in the firewall:
+  traffic that is forwarded (the metadata address, other machines) in the `DOCKER-USER` chain of iptables
+  or at the provider, and traffic to the server itself, which `DOCKER-USER` never sees, in `INPUT` (deny
+  what arrives from the Docker bridges).
+- **Never** run `docker compose … down --volumes` on this file: it deletes the saved logins, the database
+  and the queues.
+
+`scripts/smoke-compose.sh <image>` brings both compose files up with a built image, in projects of its own
+that it removes afterwards; CI runs it on every pull request.
+
 ## Configuration
 
 The gateway starts in **production mode whenever `NODE_ENV` is unset or empty**, and in that mode it
@@ -59,7 +110,8 @@ refuses to start ([ADR 0007](adr/0007-production-is-the-default-and-fails-fast.m
 
 - with the public placeholders of `.env.example` as `ADMIN_API_KEY` or `METRICS_TOKEN`;
 - with `ENABLE_DOCS=true`, or `CORS_ORIGINS` containing `*`;
-- with a `WEBHOOK_PRIVATE_HOST_ALLOWLIST` entry that has a `/0` prefix.
+- with a `WEBHOOK_PRIVATE_HOST_ALLOWLIST` or `MEDIA_PRIVATE_HOST_ALLOWLIST` range wider than `/8` (IPv4)
+  or `/7` (IPv6).
 
 The variables with no default are `PUBLIC_BASE_URL`, `DATABASE_URL`, `REDIS_URL` and `ADMIN_API_KEY` (32
 characters or more). Set `METRICS_TOKEN` (32 or more) if a scraper will read `/metrics`: without it only an
@@ -100,9 +152,9 @@ These are the pieces the plan assigns to step 11, and the reason this guide stay
 
 | Missing                                              | Step   |
 | ---------------------------------------------------- | ------ |
-| `docker-compose.prod.yml` (the dev compose is for a development machine only: default credentials, ports on the loopback) | 11.4 |
 | The `deploy/` files (reverse proxy configuration, backup script) and this guide verified end to end on a real server | 11.5 |
 | Publishing the image from CI and tagging it            | 11.6   |
 | The choice of host                                     | The owner, `docs/TDD.md` §11 |
 
-Until those exist, do not put the gateway in front of real conversations from the development compose.
+Never put the gateway in front of real conversations from the development compose: it has public default
+credentials.
