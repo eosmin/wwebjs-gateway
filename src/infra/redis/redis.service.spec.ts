@@ -97,6 +97,14 @@ describe('RedisService', () => {
     for (const disconnect of disconnects) expect(disconnect).toHaveBeenCalled()
   }, 15_000)
 
+  it('listens to the errors of a duplicate, so ioredis never prints them itself', () => {
+    const service = create()
+    const copy = service.client.duplicate()
+    clients.push(copy)
+
+    expect(copy.listenerCount('error')).toBeGreaterThan(0)
+  })
+
   it('does not ask a duplicate that already ended to quit', async () => {
     const service = create()
     const copy = service.client.duplicate()

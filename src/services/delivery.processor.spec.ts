@@ -535,6 +535,24 @@ describe('DeliveryProcessor', () => {
       await expect(processor.process(job())).resolves.toBe('delivered')
     })
 
+    it('gives up a qr or a code that expired while the database was down', async () => {
+      const { processor, require, failUnqueued } = setup()
+      require.mockRejectedValueOnce(Object.assign(new Error('down'), { name: 'DatabaseDownError' }))
+      const expired = job({
+        data: {
+          deliveryId: 'd1',
+          webhookId: 'w1',
+          envelope: { ...envelope(), event: 'qr', timestamp: '2026-01-01T00:00:00.000Z' }
+        }
+      })
+
+      await expect(processor.process(expired)).resolves.toBe('dropped')
+
+      expect(expired.moveToDelayed).not.toHaveBeenCalled()
+      expect(failUnqueued).toHaveBeenCalledWith('d1', expect.stringContaining('credential'))
+      expect(received).toHaveLength(0)
+    })
+
     it('fails the read of the webhook so BullMQ retries it', async () => {
       const { processor, require } = setup()
       require.mockRejectedValueOnce(new Error('database down'))

@@ -422,7 +422,7 @@ describe('Redis restart under the queues (chaos)', () => {
         await redis.unpause()
       }
 
-      // The state of the policy could not be dropped in time and the caller is told; the session is gone
+      // The queue and the policy state could not be dropped in time and the caller is told; the session is gone
       expect({
         status: answer.statusCode,
         code: answer.json<{ error?: { code?: string } }>().error?.code

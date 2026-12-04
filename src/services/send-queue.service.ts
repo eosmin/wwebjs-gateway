@@ -489,8 +489,12 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
   // policy forgets its budgets and flags (after the lane is closed, so no send can write them again;
   // a new session with the same id must not inherit them)
   private async drop(sessionId: string): Promise<void> {
-    await this.dropLane(sessionId)
-    await this.policy.forget(sessionId)
+    try {
+      await this.dropLane(sessionId)
+    } finally {
+      // The state goes even when the queue could not be discarded; the failure still reaches the delete
+      await this.policy.forget(sessionId)
+    }
   }
 
   private async dropLane(sessionId: string): Promise<void> {
@@ -513,13 +517,9 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     if (lane) await this.closeLane(lane)
     const queue = new Queue(sendQueueName(sessionId), { connection: this.redis.client })
     // Bounded, because the caller of the delete waits for this. A late obliterate still runs when Redis
-    // answers again; a failed one leaves the jobs, and must not keep the policy state from being dropped
+    // answers again
     try {
       await withTimeout(queue.obliterate({ force: true }), CLOSE_TIMEOUT_MS, 'send queue discard')
-    } catch (error: unknown) {
-      this.logger.error(
-        `[${sessionId}] The send queue of the deleted session was not discarded: ${toErrorBody(error).code}`
-      )
     } finally {
       await closeQueue(queue, this.redis.client, 'send queue close')
     }

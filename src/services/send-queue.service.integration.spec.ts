@@ -854,6 +854,20 @@ describe('send queue (integration)', () => {
       await expect(removed?.(sessionId)).rejects.toThrow('redis down')
     })
 
+    // Success would say the sends are gone while they wait in Redis for a session of the same id
+    it('fails the deletion call and still drops the state when the queue cannot be discarded', async () => {
+      await boot()
+      const obliterate = jest
+        .spyOn(Queue.prototype, 'obliterate')
+        .mockRejectedValueOnce(new Error('OOM command not allowed'))
+      try {
+        await expect(removed?.(sessionId)).rejects.toThrow('OOM command not allowed')
+        expect(policy.forget).toHaveBeenCalledWith(sessionId)
+      } finally {
+        obliterate.mockRestore()
+      }
+    })
+
     it('does not fail the deletion when the lane never opened', async () => {
       const service = await boot()
       await removed?.('no-such-lane')

@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common'
 
-import { AppError, ServiceBusyError, UnprocessableError } from '../common/errors.js'
+import { AppError, ServiceBusyError, UnprocessableError, WhatsAppError } from '../common/errors.js'
 import { withTimeout } from '../common/lib/timeout.js'
 import { isWaId, parseRecipient } from '../common/lib/wa-id.js'
 import { RedisService } from '../infra/redis/redis.service.js'
@@ -69,7 +69,9 @@ export class RecipientResolverService {
     try {
       return await withTimeout(this.redis.client.get(key), REDIS_TIMEOUT_MS, 'number cache read')
     } catch (error: unknown) {
-      this.logger.warn(`The number cache could not be read: ${errorKind(error)}`)
+      // Only the timeout: an error Redis answers with is not cured by asking again
+      if (!(error instanceof WhatsAppError)) throw error
+      this.logger.warn('The number cache did not answer in time')
       throw new ServiceBusyError(
         'QUEUE_UNAVAILABLE',
         Math.ceil(REDIS_TIMEOUT_MS / 1000),

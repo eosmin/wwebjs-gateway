@@ -155,6 +155,13 @@ describe('RecipientResolverService', () => {
       expect(getNumberId).not.toHaveBeenCalled()
     })
 
+    it('passes on a failure that is not a timeout, instead of telling the caller to retry', async () => {
+      const { service, redis } = build()
+      redis.client.get.mockRejectedValueOnce(new Error('WRONGTYPE'))
+
+      await expect(service.resolve('s', '525500000001')).rejects.toThrow('WRONGTYPE')
+    })
+
     it('answers the look-up it already paid for when the cache cannot be written', async () => {
       const { service, redis } = build({ registered: '5215500000001@c.us' })
       redis.client.set.mockImplementation(() => never())
