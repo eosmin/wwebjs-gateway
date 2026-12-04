@@ -4,6 +4,7 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify'
 import { Test } from '@nestjs/testing'
 import type { LightMyRequestResponse } from 'fastify'
 
+import { eventually } from './chaos.js'
 import { TEST_ENV, setEnv } from './env.js'
 import { FakeWhatsAppClientFactory, type FakeWhatsAppClient } from './fake-whatsapp-client.js'
 
@@ -60,7 +61,9 @@ export function gatewayEnv(
 // fake client in place of Chromium and one session already `ready`. A spec file boots one gateway.
 export async function bootGateway(
   urls: ChaosEnv,
-  extraEnv: Record<string, string> = {}
+  extraEnv: Record<string, string> = {},
+  // The session of an earlier gateway, which this one restores instead of making its own
+  resume?: string
 ): Promise<ChaosGateway> {
   setEnv(gatewayEnv(urls, extraEnv))
   const { AppModule } = await import('../../src/app.module.js')
@@ -68,7 +71,7 @@ export async function bootGateway(
   const { WHATSAPP_CLIENT_FACTORY } = await import('../../src/whatsapp/whatsapp-client.port.js')
 
   const factory = new FakeWhatsAppClientFactory()
-  const sessionId = `chaos-${randomUUID().slice(0, 8)}`
+  const sessionId = resume ?? `chaos-${randomUUID().slice(0, 8)}`
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(WHATSAPP_CLIENT_FACTORY)
     .useValue(factory.create)
@@ -85,8 +88,14 @@ export async function bootGateway(
     return found
   }
 
-  expect((await call('POST', '/v1/sessions', { id: sessionId })).statusCode).toBe(201)
-  expect((await call('POST', `/v1/sessions/${sessionId}/start`)).statusCode).toBe(200)
+  if (resume === undefined) {
+    expect((await call('POST', '/v1/sessions', { id: sessionId })).statusCode).toBe(201)
+    expect((await call('POST', `/v1/sessions/${sessionId}/start`)).statusCode).toBe(200)
+  } else {
+    await eventually(() => factory.clientFor(sessionId) !== undefined, {
+      what: 'the session to be restored'
+    })
+  }
   client().emit({ event: 'ready', data: {} })
   expect(
     (

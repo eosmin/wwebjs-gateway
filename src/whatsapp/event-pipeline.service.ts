@@ -32,13 +32,16 @@ const MAX_REPLAY_DELAY_MS = 60_000
 // The shutdown has 30 s in all (HARD_EXIT_MS): publishing what the buffers hold gets a part of it
 const SHUTDOWN_FLUSH_TIMEOUT_MS = 5000
 
-// What the send policy does with an incoming message: true when it suppressed the chat. The policy
-// lives in the messaging module, which imports this one, so it registers itself here.
-export type IncomingPolicyHook = (
-  sessionId: string,
-  chatId: string,
-  text: string
-) => Promise<boolean>
+// The send policy's view of incoming messages. The policy lives in the messaging module, which
+// imports this one, so it registers itself here.
+export interface IncomingPolicyHook {
+  // True when it suppressed the chat
+  handle(sessionId: string, chatId: string, text: string): Promise<boolean>
+  // Remembers a message `handle` could not take
+  hold(sessionId: string, chatId: string, text: string): Promise<void>
+  // Makes the policy see what is held
+  settle(sessionId: string): Promise<void>
+}
 
 export interface OpenSessionOptions {
   // `settings.ordering.enabled` of the session; INBOUND_ORDERING_ENABLED can still turn it off
@@ -91,6 +94,14 @@ export class EventPipelineService implements OnApplicationShutdown {
     }
   }
 
+  // Rejects through the caller's promise while nothing is registered
+  private policy(): IncomingPolicyHook {
+    if (this.incomingPolicy) return this.incomingPolicy
+    const missing = (): Promise<never> =>
+      Promise.reject(new Error('the send policy is not registered'))
+    return { handle: missing, hold: missing, settle: missing }
+  }
+
   // Starts the pipeline of a session on its client; the one it had before is closed first. A new
   // buffer on every start, since closing a buffer is permanent. The pipeline listens once this
   // resolves, so the caller awaits it before it initializes the client: an event emitted earlier
@@ -127,10 +138,9 @@ export class EventPipelineService implements OnApplicationShutdown {
         unclaim: key => this.unclaim(key),
         noteIncoming: sentAt => this.activity.note(sessionId, sentAt.getTime()),
         // Read at call time: the policy registered after this session opened is used too
-        handleIncoming: (chatId, text) =>
-          this.incomingPolicy
-            ? this.incomingPolicy(sessionId, chatId, text)
-            : Promise.reject(new Error('the send policy is not registered')),
+        handleIncoming: (chatId, text) => this.policy().handle(sessionId, chatId, text),
+        holdIncoming: (chatId, text) => this.policy().hold(sessionId, chatId, text),
+        settleHeld: () => this.policy().settle(sessionId),
         metrics: this.metrics.metrics
       }
     )
@@ -168,6 +178,18 @@ export class EventPipelineService implements OnApplicationShutdown {
     data: WaEventPayloadMap[E]
   ): Promise<void> {
     return this.sequencer.publish(sessionId, event, data)
+  }
+
+  // A chat the send policy suppressed outside the pipeline. An open pipeline retries a publish
+  // that fails; without one it is only logged (the entry is stored and rejects every send)
+  async announceSuppressed(sessionId: string, chatId: string): Promise<void> {
+    const pipeline = this.pipelines.get(sessionId)
+    if (pipeline) return pipeline.announceSuppressed(chatId)
+    try {
+      await this.publish(sessionId, 'chat_suppressed', { chatId, reason: 'opt_out' })
+    } catch {
+      this.logger.warn(`[${sessionId}] chat_suppressed could not be published`)
+    }
   }
 
   // Publishes what every order buffer holds, in order. The signal handler (`serve.ts`) calls it before

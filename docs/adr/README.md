@@ -53,3 +53,4 @@ The other options and why each was not chosen.
 | [0021](0021-private-webhook-targets-need-an-allowlist.md) | Private webhook targets are refused, and production reaches them only through an allowlist |
 | [0022](0022-watchdog-debounces-blocking-states.md) | The watchdog needs two reads before it fails a session |
 | [0023](0023-hold-events-whose-webhooks-cannot-be-read.md) | An event whose webhooks cannot be read is held in Redis |
+| [0024](0024-hold-incoming-messages-the-policy-cannot-see.md) | An incoming message the send policy cannot see is held in Redis |

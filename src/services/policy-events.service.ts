@@ -38,10 +38,18 @@ export class PolicyEventsService implements OnModuleInit, OnModuleDestroy {
       })
     )
     this.stops.push(
-      this.pipeline.setIncomingPolicy(async (sessionId, chatId, text) => {
-        const suppressed = await this.policy.handleIncoming(sessionId, chatId, text)
-        if (suppressed) void this.admin.refreshGauge()
-        return suppressed
+      this.pipeline.setIncomingPolicy({
+        handle: async (sessionId, chatId, text) => {
+          const suppressed = await this.policy.handleIncoming(sessionId, chatId, text)
+          if (suppressed) void this.admin.refreshGauge()
+          return suppressed
+        },
+        hold: (sessionId, chatId, text) => this.policy.holdIncoming(sessionId, chatId, text),
+        settle: sessionId => this.policy.settleHeld(sessionId)
+      }),
+      this.policy.onDeferredOptOut((sessionId, chatId) => {
+        void this.admin.refreshGauge()
+        void this.pipeline.announceSuppressed(sessionId, chatId)
       })
     )
     // The lists of a deleted session go with its row, so the gauge drops by their size

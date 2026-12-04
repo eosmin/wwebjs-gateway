@@ -1,5 +1,8 @@
 import { MetricsService } from '../infra/metrics/metrics.service.js'
-import type { EventPipelineService } from '../whatsapp/event-pipeline.service.js'
+import type {
+  EventPipelineService,
+  IncomingPolicyHook
+} from '../whatsapp/event-pipeline.service.js'
 import type { SessionManager } from '../whatsapp/session-manager.service.js'
 
 import { PolicyEventsService } from './policy-events.service.js'
@@ -9,9 +12,10 @@ import type { DecisionEvent, ReachabilityChange, SendPolicyService } from './sen
 function setup() {
   const listeners = {
     decision: undefined as ((event: DecisionEvent) => void) | undefined,
-    reach: undefined as ((change: ReachabilityChange) => void) | undefined
+    reach: undefined as ((change: ReachabilityChange) => void) | undefined,
+    held: undefined as ((sessionId: string, chatId: string) => void) | undefined
   }
-  const stops = { decision: jest.fn(), reach: jest.fn() }
+  const stops = { decision: jest.fn(), reach: jest.fn(), held: jest.fn() }
   const policy = {
     onDecision: jest.fn((fn: (event: DecisionEvent) => void) => {
       listeners.decision = fn
@@ -21,15 +25,22 @@ function setup() {
       listeners.reach = fn
       return stops.reach
     }),
-    handleIncoming: jest.fn((_s: string, _c: string, _t: string) => Promise.resolve(false))
+    handleIncoming: jest.fn((_s: string, _c: string, _t: string) => Promise.resolve(false)),
+    holdIncoming: jest.fn((_s: string, _c: string, _t: string) => Promise.resolve()),
+    settleHeld: jest.fn((_s: string) => Promise.resolve()),
+    onDeferredOptOut: jest.fn((fn: (sessionId: string, chatId: string) => void) => {
+      listeners.held = fn
+      return stops.held
+    })
   }
   const admin = { refreshGauge: jest.fn(() => Promise.resolve()) }
   const stopIncoming = jest.fn()
-  const hook: { current?: (s: string, c: string, t: string) => Promise<boolean> } = {}
+  const hook: { current?: IncomingPolicyHook } = {}
   const pipeline = {
     publish: jest.fn(() => Promise.resolve()),
-    setIncomingPolicy: jest.fn((fn: (s: string, c: string, t: string) => Promise<boolean>) => {
-      hook.current = fn
+    announceSuppressed: jest.fn((_s: string, _c: string) => Promise.resolve()),
+    setIncomingPolicy: jest.fn((registered: IncomingPolicyHook) => {
+      hook.current = registered
       return stopIncoming
     })
   }
@@ -115,12 +126,32 @@ describe('PolicyEventsService', () => {
     admin.refreshGauge.mockClear()
 
     policy.handleIncoming.mockResolvedValueOnce(false)
-    expect(await hook.current?.('s1', 'a@c.us', 'hola')).toBe(false)
+    expect(await hook.current?.handle('s1', 'a@c.us', 'hola')).toBe(false)
     expect(admin.refreshGauge).not.toHaveBeenCalled()
 
     policy.handleIncoming.mockResolvedValueOnce(true)
-    expect(await hook.current?.('s1', 'a@c.us', 'stop')).toBe(true)
+    expect(await hook.current?.handle('s1', 'a@c.us', 'stop')).toBe(true)
     expect(policy.handleIncoming).toHaveBeenLastCalledWith('s1', 'a@c.us', 'stop')
+    expect(admin.refreshGauge).toHaveBeenCalledTimes(1)
+  })
+
+  it('gives the pipeline the way to hold and settle what the policy could not see', async () => {
+    const { hook, policy } = setup()
+
+    await hook.current?.hold('s1', 'a@c.us', 'stop')
+    await hook.current?.settle('s1')
+
+    expect(policy.holdIncoming).toHaveBeenCalledWith('s1', 'a@c.us', 'stop')
+    expect(policy.settleHeld).toHaveBeenCalledWith('s1')
+  })
+
+  it('publishes chat_suppressed for a chat suppressed by a held message', () => {
+    const { listeners, pipeline, admin } = setup()
+    admin.refreshGauge.mockClear()
+
+    listeners.held?.('s1', 'a@c.us')
+
+    expect(pipeline.announceSuppressed).toHaveBeenCalledWith('s1', 'a@c.us')
     expect(admin.refreshGauge).toHaveBeenCalledTimes(1)
   })
 
@@ -128,7 +159,7 @@ describe('PolicyEventsService', () => {
     const { hook, policy } = setup()
     policy.handleIncoming.mockRejectedValueOnce(new Error('redis down'))
 
-    await expect(hook.current?.('s1', 'a@c.us', 'stop')).rejects.toThrow('redis down')
+    await expect(hook.current?.handle('s1', 'a@c.us', 'stop')).rejects.toThrow('redis down')
   })
 
   it('fills the gauge at start and lets go of the policy at shutdown', () => {
@@ -138,6 +169,7 @@ describe('PolicyEventsService', () => {
     service.onModuleDestroy()
     expect(stops.decision).toHaveBeenCalledTimes(1)
     expect(stops.reach).toHaveBeenCalledTimes(1)
+    expect(stops.held).toHaveBeenCalledTimes(1)
     expect(stopIncoming).toHaveBeenCalledTimes(1)
     expect(stopRemoved).toHaveBeenCalledTimes(1)
   })

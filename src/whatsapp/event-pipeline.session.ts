@@ -64,6 +64,11 @@ export interface SessionPipelineDeps {
   // opt-out keywords of the session): true when the chat was just suppressed. Absent while nothing
   // provides it; the messages then stay pending for a later start.
   handleIncoming?(chatId: string, text: string): Promise<boolean>
+  // Remembers, without the database, an incoming message the policy could not see, so the policy
+  // allows no send to the chat before it compared it with the opt-out keywords
+  holdIncoming?(chatId: string, text: string): Promise<void>
+  // Makes the policy see what is held, by this process or an earlier one
+  settleHeld?(): Promise<void>
   metrics: Metrics
 }
 
@@ -115,6 +120,8 @@ export class SessionEventPipeline {
   // The last pass found the policy unavailable: messages wait for the retry instead of each paying
   // the timeout in front of the stream
   private policyDown = false
+  // Something may be held for the policy that it has not compared yet
+  private unsettled = false
   // Chats suppressed whose chat_suppressed could not be published yet; retried while the process lives
   private readonly unannounced = new Set<string>()
   private intake: Promise<void> = Promise.resolve()
@@ -215,6 +222,9 @@ export class SessionEventPipeline {
       // A message that was not stored cannot be replayed: its repeat must not be taken for a duplicate
       const stored = await this.store(event)
       if (!stored && key !== undefined) await this.unclaim(key)
+      // Before the message goes out: nothing else remembers that the contact may have asked to stop
+      if (!stored && isMessageEvent(event) && !event.data.fromMe)
+        await this.holdUnstored(event.data)
       // The key of Redis can be lost (a restart, an eviction): the stored message remembers
       if (stored && isMessageEvent(event) && !(await this.firstDelivery(event))) return
       // Only what is stored moves the baseline: a message that was not cannot be replayed
@@ -247,6 +257,7 @@ export class SessionEventPipeline {
         const stored = await this.store(event)
         if (!stored) {
           if (key !== undefined) await this.unclaim(key)
+          if (!message.fromMe) await this.holdUnstored(message)
           continue
         }
         if (!(await this.firstDelivery(event))) continue
@@ -260,6 +271,21 @@ export class SessionEventPipeline {
       }
     }
     return admitted
+  }
+
+  private async holdUnstored(message: MessageDto): Promise<void> {
+    if (!this.deps.holdIncoming) return
+    try {
+      await withTimeout(
+        this.deps.holdIncoming(message.chatId, message.body),
+        this.options.policyTimeoutMs,
+        'send policy hold'
+      )
+    } catch (error) {
+      this.fail('policy', error)
+    }
+    this.unsettled = true
+    this.schedulePolicyRetry()
   }
 
   private dedupeKey(event: ClientEvent): string | undefined {
@@ -545,12 +571,12 @@ export class SessionEventPipeline {
 
   // The backoff starts over once nothing is failing
   private settleBackoff(): void {
-    if (!this.policyDown && this.unannounced.size === 0) this.policyFailures = 0
+    if (!this.policyDown && !this.unsettled && this.unannounced.size === 0) this.policyFailures = 0
   }
 
   // The suppression is stored already and rejects every send; the event only tells the consumers.
   // A failed publish is retried with the policy retry while the process lives (not after a crash).
-  private async announceSuppressed(chatId: string): Promise<void> {
+  async announceSuppressed(chatId: string): Promise<void> {
     try {
       await this.deps.sequencer.publish(this.options.sessionId, 'chat_suppressed', {
         chatId,
@@ -589,6 +615,7 @@ export class SessionEventPipeline {
     }, delayMs)
   }
 
+  // Its parts do not depend on each other: one that fails does not keep the others waiting
   private async retryPolicy(): Promise<void> {
     if (this.closed || !this.deps.handleIncoming) return
     try {
@@ -601,9 +628,24 @@ export class SessionEventPipeline {
         })),
         true
       )
-      for (const chatId of [...this.unannounced]) await this.announceSuppressed(chatId)
+    } catch (error) {
+      this.fail('policy', error)
+      this.schedulePolicyRetry()
+    }
+    for (const chatId of [...this.unannounced]) await this.announceSuppressed(chatId)
+    await this.settleHeld()
+  }
+
+  private async settleHeld(): Promise<void> {
+    if (this.closed) return
+    try {
+      if (this.deps.settleHeld) {
+        await withTimeout(this.deps.settleHeld(), this.options.policyTimeoutMs, 'send policy')
+      }
+      this.unsettled = false
       this.settleBackoff()
     } catch (error) {
+      this.unsettled = true
       this.fail('policy', error)
       this.schedulePolicyRetry()
     }

@@ -1098,6 +1098,7 @@ describe('repositories (integration)', () => {
       expect(pending.map(m => m.id)).toEqual(['early', 'late'])
       expect((await messages.findById(sessionId, 'seen'))?.policyHandledAt).toEqual(at)
       expect((await messages.findById(sessionId, 'kept'))?.policyText).toBeNull()
+      expect(await messages.listPolicyPending(sessionId, 'another@c.us')).toEqual([])
     })
 
     it('lists the unpublished incoming messages of one chat', async () => {
