@@ -5,13 +5,14 @@ import { type Job, DelayedError, UnrecoverableError, Worker } from 'bullmq'
 
 import { NotFoundError, ValidationError } from '../common/errors.js'
 import { signWebhook } from '../common/lib/crypto.js'
+import { LogThrottle } from '../common/lib/log-throttle.js'
 import { readPackageInfo } from '../common/lib/package-info.js'
 import { RequestFailedError, postToPublicUrl } from '../common/lib/public-post.js'
 import { retry } from '../common/lib/retry.js'
 import type { SsrfPolicy } from '../common/lib/ssrf.js'
 import { APP_CONFIG } from '../config/config.module.js'
 import type { AppConfig } from '../config/env.schema.js'
-import { isRetrySafeDbError } from '../database/db-errors.js'
+import { isDatabaseUnavailable, isRetrySafeDbError } from '../database/db-errors.js'
 import type { Webhook, WebhookDelivery } from '../database/models.js'
 import {
   type DeliveryAttempt,
@@ -58,6 +59,10 @@ const RECORD_BACKOFF_MAX_MS = 400
 // A delivery that finds its webhook at the limit of deliveries in flight goes back to the queue for
 // this long (plus up to the same again, so the deferred ones do not return together)
 const DEFER_MS = 500
+// A delivery that cannot read its webhook because Postgres is down waits this long (plus up to the
+// same again) and asks again, for as long as the outage lasts
+const DATABASE_DEFER_MS = 5000
+const DATABASE_LOG_INTERVAL_MS = 30_000
 
 const DISABLED = 'The webhook is disabled'
 const NO_CREDENTIAL = 'The event is stored without its credential and cannot be sent again'
@@ -94,6 +99,8 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
   // The deliveries of each webhook in flight in this process. The gateway runs as one instance, so
   // memory is the right place for the count (a second instance would hold a limit of its own).
   private readonly inFlight = new Map<string, number>()
+  // An outage defers every job: one line per interval says so
+  private readonly databaseDown = new LogThrottle(DATABASE_LOG_INTERVAL_MS)
 
   constructor(
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -154,9 +161,25 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
     }
     try {
       return await this.attempt(job, parsed.data)
+    } catch (error: unknown) {
+      // Nothing was sent and the receiver is not at fault: an attempt spent on our own database
+      // would turn an outage into dead letters. Only the read of the webhook throws this far, since
+      // the reads and writes of the row never fail a job.
+      if (!isDatabaseUnavailable(error)) throw error
+      await this.deferForDatabase(job, token)
+      throw new DelayedError()
     } finally {
       this.release(webhookId)
     }
+  }
+
+  private async deferForDatabase(job: DeliveryJob, token: string | undefined): Promise<void> {
+    const line = this.databaseDown.next()
+    if (line !== undefined) {
+      const more = line.suppressed === 0 ? '' : ` (${line.suppressed} more since the last line)`
+      this.logger.error(`The database cannot be reached; deliveries wait for it${more}`)
+    }
+    await job.moveToDelayed(Date.now() + DATABASE_DEFER_MS * (1 + Math.random()), token)
   }
 
   private async attempt(job: DeliveryJob, data: DeliveryJobData): Promise<DeliveryOutcome> {
