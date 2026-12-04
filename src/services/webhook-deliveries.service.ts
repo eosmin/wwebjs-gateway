@@ -274,10 +274,12 @@ export class WebhookDeliveriesService {
         `The stored payload of delivery "${delivery.id}" is not an event`
       )
     }
-    const reset = await this.deliveries.resetForRetry(delivery.id)
-    if (reset === null) return null
-    await this.enqueue(reset, envelope.data)
-    return reset
+    return this.queue.requeuing(delivery.id, async () => {
+      const reset = await this.deliveries.resetForRetry(delivery.id)
+      if (reset === null) return null
+      await this.enqueue(reset, envelope.data)
+      return reset
+    })
   }
 
   // A job that never reached the queue must not leave the delivery pending with nothing to run it

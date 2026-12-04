@@ -117,6 +117,10 @@ export class DeliveryQueueService implements OnModuleDestroy {
   // Jobs whose add was not confirmed in time and whose delivery was left as a dead letter: they must
   // not send if they landed. One instance by design, so memory.
   private readonly abandoned = new Set<string>()
+  // Deliveries being put back in the queue right now, and those that were at any moment since the
+  // last read of the queue began (see `requeuedSinceRead`)
+  private readonly requeueing = new Set<string>()
+  private requeued = new Set<string>()
 
   constructor(
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -189,6 +193,23 @@ export class DeliveryQueueService implements OnModuleDestroy {
     )
   }
 
+  // Wraps a manual retry, which makes a row `pending` before its new job is in the queue
+  async requeuing<T>(deliveryId: string, work: () => Promise<T>): Promise<T> {
+    this.requeueing.add(deliveryId)
+    this.requeued.add(deliveryId)
+    try {
+      return await work()
+    } finally {
+      this.requeueing.delete(deliveryId)
+    }
+  }
+
+  // True when the last `jobStates` may not show the job of a retry of this delivery: one was under
+  // way when the read began, or started after it. What the read says of that delivery is old.
+  requeuedSinceRead(deliveryId: string): boolean {
+    return this.requeued.has(deliveryId)
+  }
+
   // The state of the job of every delivery the queue holds, by delivery id. It reads the ids of the
   // jobs (live, an hour of completed, a day of failed), so it is for the sweep of stale rows, not for
   // a request. It never loads a job: the data of one can carry a file of several MB, and a day of
@@ -197,42 +218,51 @@ export class DeliveryQueueService implements OnModuleDestroy {
   // A finished job is kept an hour, so after that its delivery has no job here; a job queued before
   // its id named the delivery has no name to read and counts as no job.
   async jobStates(): Promise<Map<string, DeliveryJobState>> {
+    this.requeued = new Set(this.requeueing)
     const queue = this.open()
     const client = await queue.getBackend().client
     const states = new Map<string, DeliveryJobState>()
+    // Each group is read whole, in one call (one script in Redis): read page by page, a job that
+    // leaves a group shifts the ones behind it past the next page, and a live job that is missed
+    // sends its delivery to the dead letters. The groups run from live to finished, the way a job
+    // moves, so one that changes group between two calls is seen in the later one.
     for (const [types, state] of STATE_GROUPS) {
-      for (let start = 0; ; start += PAGE_SIZE) {
-        const ids = await queue.getRanges(types, start, start + PAGE_SIZE - 1)
-        const named = ids.flatMap(jobId => {
-          const deliveryId = deliveryIdOf(jobId)
-          return deliveryId === undefined ? [] : [{ jobId, deliveryId }]
-        })
-        const outcomes = state === 'completed' ? await this.outcomes(client, queue, named) : []
-        named.forEach(({ deliveryId }, index) => {
-          const found = finishedState(state, outcomes[index])
-          const seen = states.get(deliveryId)
-          // The groups run from the strongest state down, so only a delivery not seen yet is added;
-          // among finished jobs one that delivered replaces one that did not
-          if (seen === undefined) states.set(deliveryId, found)
-          else if (seen === 'completed' && found === 'delivered') states.set(deliveryId, found)
-        })
-        if (ids.length < PAGE_SIZE) break
-      }
+      const ids = await queue.getRanges(types, 0, -1)
+      const named = ids.flatMap(jobId => {
+        const deliveryId = deliveryIdOf(jobId)
+        return deliveryId === undefined ? [] : [{ jobId, deliveryId }]
+      })
+      const outcomes = state === 'completed' ? await this.outcomes(client, queue, named) : []
+      named.forEach(({ deliveryId }, index) => {
+        const found = finishedState(state, outcomes[index])
+        const seen = states.get(deliveryId)
+        // The groups run from the strongest state down, so only a delivery not seen yet is added;
+        // among finished jobs one that delivered replaces one that did not
+        if (seen === undefined) states.set(deliveryId, found)
+        else if (seen === 'completed' && found === 'delivered') states.set(deliveryId, found)
+      })
     }
     return states
   }
 
-  // The `returnvalue` field of each job and nothing else; the commands go out together on the one
-  // connection. A read that fails is thrown, not read as a result that said nothing: that would send
+  // The `returnvalue` field of each job and nothing else; the commands of a page go out together on
+  // the one connection. A read that fails is thrown, not read as a result that said nothing: that would send
   // a delivered row to the dead letters. The sweep stops and the next run starts again.
   private async outcomes(
     client: Awaited<ReturnType<Queue['getBackend']>['client']>,
     queue: Queue<DeliveryJobData>,
     jobs: readonly { jobId: string }[]
   ): Promise<(DeliveryOutcome | undefined)[]> {
-    return Promise.all(
-      jobs.map(({ jobId }) => client.hget(queue.toKey(jobId), 'returnvalue').then(readOutcome))
-    )
+    const outcomes: (DeliveryOutcome | undefined)[] = []
+    for (let start = 0; start < jobs.length; start += PAGE_SIZE) {
+      const page = jobs.slice(start, start + PAGE_SIZE)
+      outcomes.push(
+        ...(await Promise.all(
+          page.map(({ jobId }) => client.hget(queue.toKey(jobId), 'returnvalue').then(readOutcome))
+        ))
+      )
+    }
+    return outcomes
   }
 
   // For the queue dashboard (Bull Board): the listener gets the queue once, as the send queue does
