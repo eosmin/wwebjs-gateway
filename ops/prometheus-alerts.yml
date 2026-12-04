@@ -308,6 +308,38 @@ groups:
             GET /ready for the state of Postgres and Redis, then read the pipeline warning of the stage in the
             logs.
 
+  - name: wwebjs-gateway-socket
+    rules:
+      - alert: GatewaySlowSocketConsumer
+        expr: increase(gw_socket_disconnects_total{reason="slow_consumer"}[15m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: A socket consumer could not keep up and was disconnected
+          description: >-
+            A Socket.IO client had more than SOCKET_MAX_QUEUED_EVENTS packets waiting and the gateway
+            disconnected it. It misses events until it connects again; what it can recover is what the
+            replay window still holds.
+          action: >-
+            Find the consumer in the log of the disconnect, check how fast it handles events, and have it
+            reconnect with its last `seq` (docs/websocket.md). Repeated disconnects mean it needs to do its
+            work outside the event handler.
+
+      - alert: GatewayReplayGaps
+        expr: increase(gw_replay_write_failures_total[15m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: Events could not be kept for socket replay
+          description: >-
+            An event was delivered live but not stored for replay (Redis down or full, or the event over the
+            size limit): a socket that reconnects will not receive it.
+          action: >-
+            GET /ready and check the memory of Redis; consumers that were disconnected meanwhile have to read
+            what they missed from the API (docs/websocket.md).
+
   - name: wwebjs-gateway-process
     rules:
       - alert: GatewayDown

@@ -46,7 +46,7 @@ The labels of a chat are [`labels.ofChat` and `labels.setForChat`](labels.md).
 
 - **`chats.seen`** sends the read receipt of the chat: the other side sees the blue ticks. `chats.markUnread` only changes how the linked phone shows the chat.
 - **`chats.archive`, `unarchive`, `pin`, `unpin`, `seen`, `clearMessages`, `delete`, `syncHistory`** answer `502 WHATSAPP_ERROR` when WhatsApp Web says it did not do it. The exception is `unarchive` and `unpin`: wwebjs always answers false from them, so the gateway re-reads the chat and answers `204` when it is no longer archived / pinned (also when it already was not), and `502` only when it still is. WhatsApp allows three pinned chats.
-- **`chats.mute`** takes `until` (ISO date, in the future) or nothing to mute for ever; a past date is `400 VALIDATION_ERROR`. `muteExpiration` is Unix seconds, `-1` for ever, `0` when not muted.
+- **`chats.mute`** takes `until` (ISO date, in the future) or nothing to mute for ever; a past date is `400 VALIDATION_ERROR`. `muteExpiration` is Unix seconds, `-1` for ever, `0` when not muted. In the chats and channels the gateway lists, `muteExpiration` is only given when it is a time: a mute without an end is `isMuted: true` with no `muteExpiration`, and when WhatsApp Web gives no `isMuted` it is read from the expiration.
 - **`chats.clearMessages` and `chats.delete`** act on the linked account only; the other side keeps its copy, and they cannot be undone. The copy in the gateway store stays until its retention ends. A channel has no history to clear and is not deleted here: `channels.delete` deletes it, for every subscriber.
 - `chats.syncHistory` asks the linked phone for older messages; they arrive over time as events, not in the answer.
 

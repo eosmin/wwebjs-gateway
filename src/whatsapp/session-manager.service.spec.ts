@@ -646,6 +646,40 @@ describe('SessionManager status machine', () => {
     expect(await drift()).toEqual(values)
   })
 
+  it('measures every call into the library by operation, and counts the failed ones by kind', async () => {
+    const built = build()
+    built.sessions.seed({ id: ID, linkedAt: NOW })
+    const client = await startSession(built)
+    await makeReady(built, client)
+
+    client.called({ operation: 'getChats', seconds: 0.2 })
+    client.called({ operation: 'getChats', seconds: 3, failure: 'TIMEOUT' })
+
+    const errors = async (): Promise<(string | number | undefined)[][]> =>
+      (await built.metrics.metrics.waCallErrors.get()).values.map(value => {
+        const labels: Partial<Record<string, string | number>> = value.labels
+        return [labels['op'], labels['type'], value.value]
+      })
+    expect(await errors()).toEqual([['getChats', 'TIMEOUT', 1]])
+    const observed = (await built.metrics.metrics.waCallDurationSeconds.get()).values.find(
+      value => value.metricName === 'gw_wa_call_duration_seconds_count'
+    )
+    expect(observed?.value).toBe(2)
+
+    // The destroy of a client, and a start that was abandoned and fails later, end after the run of
+    // the session did: a frozen browser must show
+    client.script('destroy', () => {
+      client.called({ operation: 'destroy', seconds: 60, failure: 'TIMEOUT' })
+    })
+    await built.manager.beforeApplicationShutdown()
+    client.called({ operation: 'initialize', seconds: 180, failure: 'TIMEOUT' })
+    expect(await errors()).toEqual([
+      ['getChats', 'TIMEOUT', 1],
+      ['destroy', 'TIMEOUT', 1],
+      ['initialize', 'TIMEOUT', 1]
+    ])
+  })
+
   describe('the WhatsApp Web build of each session', () => {
     const buildOf = async (built: Built): Promise<Record<string, number>> => {
       const metric = await built.metrics.metrics.waWebBuild.get()

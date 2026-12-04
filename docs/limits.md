@@ -75,6 +75,7 @@ refused by the body limit: send it as a `url` instead ([messages](messages.md)).
 | ----------------------------- | --------------------------------------- |
 | Messages the gateway stored   | `MESSAGE_RETENTION_DAYS` (30)           |
 | Webhook deliveries            | `DELIVERY_RETENTION_DAYS` (14)          |
+| Revoked inbound hooks | `DELIVERY_RETENTION_DAYS` (14), counted from the revocation |
 | Idempotency keys              | 24 hours                                |
 | Events for the replay         | 5000 events or 300 seconds, in Redis    |
 | QR codes and pairing codes    | In memory only, never stored or logged  |

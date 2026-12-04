@@ -7,7 +7,27 @@ import type { WaOperationMeta } from '../../src/api/wa-operation.schema.js'
 import { HTTP_METHODS, routesOf } from './docs-model.js'
 
 type Operation = Record<string, unknown> & {
-  responses?: Record<string, { content?: Record<string, { schema?: unknown }> }>
+  parameters?: { name: string; in: string }[]
+  responses?: Record<
+    string,
+    { description?: string; content?: Record<string, { schema?: unknown }> }
+  >
+}
+
+// A route that takes an Idempotency-Key is a send, and every send goes through the queue
+const QUEUE_REFUSALS = [
+  ['429', 'SEND_QUEUE_FULL'],
+  ['503', 'QUEUE_UNAVAILABLE']
+] as const
+
+function missingQueueRefusals(id: string, operation: Operation): string[] {
+  const sends = (operation.parameters ?? []).some(
+    parameter => parameter.in === 'header' && parameter.name.toLowerCase() === 'idempotency-key'
+  )
+  if (!sends) return []
+  return QUEUE_REFUSALS.filter(
+    ([status, code]) => !operation.responses?.[status]?.description?.includes(code)
+  ).map(([, code]) => `${id}: takes an Idempotency-Key but does not list ${code}`)
 }
 
 // What TDD §6.13 asks of the OpenAPI document for every operation of the registry: it is in the
@@ -48,6 +68,7 @@ export function findOpenApiProblems(
     )
     const hasNoBody = examples.response === null && successes.some(([status]) => status === '204')
     if (!hasSchema && !hasNoBody) problems.push(`${id}: has no success response schema`)
+    problems.push(...missingQueueRefusals(id, operation))
   }
   return problems
 }

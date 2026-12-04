@@ -115,7 +115,8 @@ export class InboundController {
     id: 'inboundHooks.list',
     scope: 'webhooks',
     summary: 'List the inbound hooks of a session',
-    description: 'Newest first, the revoked ones included. The URLs are never returned.',
+    description:
+      'Newest first, the revoked ones included until the daily purge deletes them. The URLs are never returned.',
     errors: ON_HOOK,
     examples: { request: null, response: { hooks: [HOOK_EXAMPLE] } },
     wwebjs: [],
@@ -132,7 +133,7 @@ export class InboundController {
     scope: 'webhooks',
     summary: 'Revoke an inbound hook',
     description:
-      'The URL answers `401` from then on, at once. Revoking is final and can be repeated; the hook stays in the list with its `revokedAt`, and no longer counts against the limit.',
+      'The URL answers `401` from then on, at once. Revoking is final and can be repeated; the hook stays in the list with its `revokedAt` until the daily purge deletes it, `DELIVERY_RETENTION_DAYS` after the revocation (then it is `404`), and no longer counts against the limit.',
     errors: ON_HOOK,
     examples: {
       request: null,

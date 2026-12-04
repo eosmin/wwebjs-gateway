@@ -1103,3 +1103,74 @@ describe('the other mappers produce DTOs that pass their own schema', () => {
     expect(dto.selectedOptions).toEqual([{ id: 1, name: '' }])
   })
 })
+
+describe('the flags WhatsApp Web leaves out that the data still tells', () => {
+  const bare = (jid: string) => ({
+    id: { _serialized: jid },
+    labels: [],
+    shortName: '',
+    name: 'n',
+    pushname: 'p',
+    sectionHeader: '',
+    type: 'in'
+  })
+
+  it.each([
+    ['5215500000001@c.us', true, false],
+    ['100000000000001@lid', true, false],
+    ['120000000000000001@g.us', false, true],
+    ['100000000000000001@newsletter', false, false]
+  ])('reads whether %s is a user or a group from its server', (jid, isUser, isGroup) => {
+    expect(mapContact(bare(jid))).toMatchObject({ isUser, isGroup, isMe: false })
+  })
+
+  it('keeps the flags of a contact that carries them', () => {
+    const dto = mapContact({ ...bare('5215500000001@c.us'), isUser: false, isGroup: true })
+
+    expect(dto).toMatchObject({ isUser: false, isGroup: true })
+  })
+
+  const now = 1_792_000_000
+  const muting: [string, number, boolean][] = [
+    ['for ever', -1, true],
+    ['until later', now + 60, true],
+    ['until a moment ago', now - 60, false],
+    ['not at all', 0, false]
+  ]
+
+  beforeEach(() => {
+    jest.spyOn(Date, 'now').mockReturnValue(now * 1000)
+  })
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  it.each(muting)('reads a chat muted %s from muteExpiration', (_name, muteExpiration, isMuted) => {
+    const dto = mapChat({ id: { _serialized: '5215500000001@c.us' }, muteExpiration }, OPTIONS)
+
+    expect(dto.isMuted).toBe(isMuted)
+    expect(ChatDto.parse(dto)).toEqual(dto)
+  })
+
+  it.each(muting)(
+    'reads a channel muted %s from muteExpiration',
+    (_name, muteExpiration, isMuted) => {
+      const dto = mapChannel(
+        { id: { _serialized: '1@newsletter' }, name: 'n', description: 'd', muteExpiration },
+        OPTIONS
+      )
+
+      expect(dto.isMuted).toBe(isMuted)
+      expect(ChannelDto.parse(dto)).toEqual(dto)
+    }
+  )
+
+  it('keeps the flag of a chat that carries it', () => {
+    const dto = mapChat(
+      { id: { _serialized: '5215500000001@c.us' }, isMuted: false, muteExpiration: -1 },
+      OPTIONS
+    )
+
+    expect(dto.isMuted).toBe(false)
+  })
+})

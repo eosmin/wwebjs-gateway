@@ -44,6 +44,8 @@ export interface Metrics {
   webhookDeliveries: Counter<'result'>
   webhookPauses: Counter
   webhookDurationSeconds: Histogram
+  sendRefused: Counter<'reason'>
+  dependencyUnavailable: Counter<'dependency'>
   waCallDurationSeconds: Histogram<'op'>
   waCallErrors: Counter<'op' | 'type'>
   watchdogRestarts: Counter
@@ -79,6 +81,8 @@ export function createMetrics(registry: Registry): Metrics {
     webhookDeliveries: counter(registry, d.webhookDeliveries),
     webhookPauses: counter(registry, d.webhookPauses),
     webhookDurationSeconds: histogram(registry, d.webhookDurationSeconds),
+    sendRefused: counter(registry, d.sendRefused),
+    dependencyUnavailable: counter(registry, d.dependencyUnavailable),
     waCallDurationSeconds: histogram(registry, d.waCallDurationSeconds),
     waCallErrors: counter(registry, d.waCallErrors),
     watchdogRestarts: counter(registry, d.watchdogRestarts),

@@ -229,6 +229,7 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
       pass.release()
       const base = deferDelayMs(this.countLimited(job.id))
       await this.moveBack(job, token, () => base + Math.random() * base)
+      this.metrics.metrics.webhookDeliveries.inc({ result: 'deferred' })
       // BullMQ leaves the job in the delayed set, and the attempt does not count
       throw new DelayedError()
     }

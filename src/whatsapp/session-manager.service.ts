@@ -608,6 +608,13 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
       const stopDrift = client.onDrift(drift => {
         this.metrics.metrics.waWebDrift.inc({ kind: drift.kind, target: drift.target })
       })
+      // Never unsubscribed: the destroy of the client, and a start abandoned by a restart, end after
+      // the run of the session did, and the listener lives as long as the client
+      client.onCall(({ operation, seconds, failure }) => {
+        const { waCallDurationSeconds, waCallErrors } = this.metrics.metrics
+        waCallDurationSeconds.observe({ op: operation }, seconds)
+        if (failure !== undefined) waCallErrors.inc({ op: operation, type: failure })
+      })
       runtime.unsubscribe = () => {
         stopEvents()
         stopDrift()

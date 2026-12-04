@@ -110,7 +110,7 @@ export const METRIC_DEFINITIONS = {
   webhookDeliveries: {
     name: 'gw_webhook_deliveries_total',
     type: 'counter',
-    help: "Webhook deliveries, by result: each attempt's outcome (`success`; `retry`, failed and will be tried again; `failed`, failed for the last time; `dropped`, the job ended without an attempt because its webhook is gone or disabled, the delivery was already made or is a dead letter, it was held too long by a paused webhook, or its credential expired while it waited), `unlogged` (no row could be stored), `held` (an event, whatever its webhooks, kept because the list of webhooks could not be read), `not_queued` (the job could not be queued, or an event could neither be dispatched nor held) and `swept` (a pending row with no job to run it was sent to the dead letters by the retention sweep).",
+    help: "Webhook deliveries, by result: each attempt's outcome (`success`; `retry`, failed and will be tried again; `failed`, failed for the last time; `dropped`, the job ended without an attempt because its webhook is gone or disabled, the delivery was already made or is a dead letter, it was held too long by a paused webhook, or its credential expired while it waited), `deferred` (the webhook was at WEBHOOK_MAX_CONCURRENT_PER_WEBHOOK, so the job went back to the queue without an attempt; one job can be counted many times), `unlogged` (no row could be stored), `held` (an event, whatever its webhooks, kept because the list of webhooks could not be read), `not_queued` (the job could not be queued, or an event could neither be dispatched nor held) and `swept` (a pending row with no job to run it was sent to the dead letters by the retention sweep).",
     labels: ['result']
   },
   webhookPauses: {
@@ -126,17 +126,42 @@ export const METRIC_DEFINITIONS = {
     labels: [],
     buckets: LATENCY_BUCKETS
   },
+  sendRefused: {
+    name: 'gw_send_refused_total',
+    type: 'counter',
+    help: 'Sends the send queue did not accept, by reason: a limit (session_jobs, session_bytes, global_jobs, global_bytes; 429 SEND_QUEUE_FULL), or Redis (redis_down, not connected; redis_slow, it did not answer before anything was added; out_of_memory; unconfirmed, the add timed out and may still land; other, such as a queue that is shutting down; 503 QUEUE_UNAVAILABLE). Not counted: the refusals of the send policy (gw_policy_decisions_total) and a send whose time ran out before it reached the queue (PREPARATION_TIMEOUT).',
+    labels: ['reason'],
+    seed: [
+      { reason: 'session_jobs' },
+      { reason: 'session_bytes' },
+      { reason: 'global_jobs' },
+      { reason: 'global_bytes' },
+      { reason: 'redis_down' },
+      { reason: 'redis_slow' },
+      { reason: 'out_of_memory' },
+      { reason: 'unconfirmed' },
+      { reason: 'other' }
+    ]
+  },
+  dependencyUnavailable: {
+    name: 'gw_dependency_unavailable_total',
+    type: 'counter',
+    help: 'Readiness checks (GET /ready) that found a dependency down, by dependency. It only moves while something asks /ready.',
+    labels: ['dependency'],
+    seed: [{ dependency: 'postgres' }, { dependency: 'redis' }, { dependency: 'dataPath' }]
+  },
   waCallDurationSeconds: {
     name: 'gw_wa_call_duration_seconds',
     type: 'histogram',
     help: 'Seconds a call into whatsapp-web.js took, by operation.',
     labels: ['op'],
-    buckets: LATENCY_BUCKETS
+    // A start of a browser is allowed 180 s, and a long call more than the 60 s of the rest
+    buckets: [...LATENCY_BUCKETS, 90, 120, 180, 300]
   },
   waCallErrors: {
     name: 'gw_wa_call_errors_total',
     type: 'counter',
-    help: 'Failed calls into whatsapp-web.js, by operation and error type.',
+    help: 'Failed calls into whatsapp-web.js, by operation and type of failure (TIMEOUT, BROWSER_GONE, MAPPING, AFTER_DISPATCH, CHAT_NOT_FOUND, GATEWAY_ERROR, PAGE_ERROR, UNKNOWN). A call refused because the session is not ready never reaches the library and is not counted.',
     labels: ['op', 'type']
   },
   watchdogRestarts: {
