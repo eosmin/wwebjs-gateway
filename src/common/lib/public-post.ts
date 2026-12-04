@@ -56,6 +56,10 @@ export async function postToPublicUrl(rawUrl: string, options: PostOptions): Pro
       {
         method: 'POST',
         signal,
+        // A connection of its own: the shared agent would hand over a pooled socket to wherever an
+        // earlier request went, or send this one through a proxy of the environment, and the pinned
+        // lookup would never run
+        agent: false,
         lookup: pinnedLookup(addresses),
         headers: { ...options.headers, 'content-length': String(body.length) }
       },
@@ -69,6 +73,11 @@ export async function postToPublicUrl(rawUrl: string, options: PostOptions): Pro
     )
     request.on('error', (error: Error) => {
       reject(failure(error, signal, options.timeoutMs))
+    })
+    // Some exchanges end with neither an answer nor an error (a `101 Switching Protocols` nobody asked
+    // for), and the abort signal has nothing left to abort. After an answer or an error this is a no-op.
+    request.on('close', () => {
+      reject(new RequestFailedError('connection', 'The connection closed without an answer'))
     })
     request.end(body)
   })

@@ -483,6 +483,31 @@ describe('envSchema bounds and edges', () => {
       'MEDIA_PRIVATE_HOST_ALLOWLIST'
     ],
     [
+      'an IPv4 allowlist split in two halves in production',
+      { NODE_ENV: 'production', WEBHOOK_PRIVATE_HOST_ALLOWLIST: '0.0.0.0/1,128.0.0.0/1' },
+      'WEBHOOK_PRIVATE_HOST_ALLOWLIST'
+    ],
+    [
+      'an IPv4 range wider than any private network in production',
+      { NODE_ENV: 'production', MEDIA_PRIVATE_HOST_ALLOWLIST: '10.0.0.0/7' },
+      'MEDIA_PRIVATE_HOST_ALLOWLIST'
+    ],
+    [
+      'half of the IPv6 space in production',
+      { NODE_ENV: 'production', WEBHOOK_PRIVATE_HOST_ALLOWLIST: '::/1' },
+      'WEBHOOK_PRIVATE_HOST_ALLOWLIST'
+    ],
+    [
+      'an IPv6 range wider than the unique-local one in production',
+      { NODE_ENV: 'production', MEDIA_PRIVATE_HOST_ALLOWLIST: 'fc00::/6' },
+      'MEDIA_PRIVATE_HOST_ALLOWLIST'
+    ],
+    [
+      'every IPv4 address written as a mapped range in production',
+      { NODE_ENV: 'production', WEBHOOK_PRIVATE_HOST_ALLOWLIST: '::ffff:0:0/96' },
+      'WEBHOOK_PRIVATE_HOST_ALLOWLIST'
+    ],
+    [
       'private webhook targets allowed in production',
       { NODE_ENV: 'production', ALLOW_PRIVATE_WEBHOOK_TARGETS: 'true' },
       'ALLOW_PRIVATE_WEBHOOK_TARGETS'
@@ -526,6 +551,17 @@ describe('envSchema bounds and edges', () => {
         WEBHOOK_PRIVATE_HOST_ALLOWLIST: 'bot,10.0.0.0/8'
       }).success
     ).toBe(true)
+  })
+
+  it('accepts the widest private ranges in production, in both families', () => {
+    const result = envSchema.safeParse({
+      ...valid,
+      NODE_ENV: 'production',
+      WEBHOOK_PRIVATE_HOST_ALLOWLIST:
+        'bot,10.0.0.0/8,100.64.0.0/10,172.16.0.0/12,192.168.0.0/16,fc00::/7,::ffff:10.0.0.0/104'
+    })
+
+    expect(result.success).toBe(true)
   })
 
   it('accepts open docs, CORS and allowlists outside production, and narrow ones in production', () => {

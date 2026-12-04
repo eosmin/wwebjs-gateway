@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { addressRange, parseNetwork } from '../common/lib/cidr.js'
 import { isValidAllowlistEntry } from '../common/lib/ssrf.js'
 
 import { SEND_POLICY_LIMITS } from './send-policy-limits.js'
@@ -61,9 +62,18 @@ const list = () =>
 // The repository is public: the secrets of .env.example are known to everyone
 const PLACEHOLDER_PREFIX = 'replace-this-'
 
-function coversEveryAddress(entry: string): boolean {
-  return /\/0+$/.test(entry)
+// The widest private network of each family: 10.0.0.0/8 and fc00::/7
+const MIN_ALLOWLIST_PREFIX = { ipv4: 8, ipv6: 7 } as const
+
+function isTooWide(entry: string): boolean {
+  const network = parseNetwork(entry)
+  if (network === null) return false
+  const { family, prefix } = addressRange(network)
+  return prefix < MIN_ALLOWLIST_PREFIX[family]
 }
+
+const TOO_WIDE_IN_PRODUCTION =
+  'must not contain a range wider than /8 (IPv4) or /7 (IPv6) in production'
 
 // A media travels as base64 in its job; the margin is for the rest of the send (its text, its options)
 const largestSendBytes = (mediaBytes: number): number => Math.ceil(mediaBytes / 3) * 4 + 1_048_576
@@ -408,7 +418,7 @@ export const envSchema = z
         message: 'Every entry must be a hostname, an IP address or a CIDR such as 10.0.0.0/8'
       })
       .describe(
-        'Comma-separated hosts exempt from the private-address check of webhook URLs; a range that covers every address (0.0.0.0/0, ::/0) is refused in production'
+        'Comma-separated hosts exempt from the private-address check of webhook URLs; a range wider than /8 (IPv4) or /7 (IPv6) is refused in production'
       ),
     ALLOW_PRIVATE_WEBHOOK_TARGETS: flag(false).describe(
       'Allow webhook URLs that resolve to private addresses; development only, refused in production'
@@ -418,7 +428,7 @@ export const envSchema = z
         message: 'Every entry must be a hostname, an IP address or a CIDR such as 10.0.0.0/8'
       })
       .describe(
-        'Comma-separated hosts a send may download media from although they are private. Empty by default and apart from WEBHOOK_PRIVATE_HOST_ALLOWLIST: the media URL comes from the caller of a send, and the file is sent on to a WhatsApp chat, so any host listed here can be read by every key that may send. A range that covers every address (/0) is refused in production'
+        'Comma-separated hosts a send may download media from although they are private. Empty by default and apart from WEBHOOK_PRIVATE_HOST_ALLOWLIST: the media URL comes from the caller of a send, and the file is sent on to a WhatsApp chat, so any host listed here can be read by every key that may send. A range wider than /8 (IPv4) or /7 (IPv6) is refused in production'
       ),
     CALL_CACHE_SIZE: count(50, { min: 1 }).describe('Recent calls kept in memory to reject them'),
 
@@ -492,22 +502,20 @@ export const envSchema = z
     path: ['CORS_ORIGINS'],
     error: 'must not contain * in production: list the origins that may call the gateway'
   })
-  // A /0 range would turn the allowlist into "any private or internal address", which is what the
-  // SSRF guard exists to stop
+  // A range wider than any private network (a /0, or the two /1 halves) would turn the allowlist
+  // into "any private or internal address", which is what the SSRF guard exists to stop
   .refine(
-    env =>
-      env.NODE_ENV !== 'production' || !env.WEBHOOK_PRIVATE_HOST_ALLOWLIST.some(coversEveryAddress),
+    env => env.NODE_ENV !== 'production' || !env.WEBHOOK_PRIVATE_HOST_ALLOWLIST.some(isTooWide),
     {
       path: ['WEBHOOK_PRIVATE_HOST_ALLOWLIST'],
-      error: 'must not contain a range that covers every address (a /0 prefix) in production'
+      error: TOO_WIDE_IN_PRODUCTION
     }
   )
   .refine(
-    env =>
-      env.NODE_ENV !== 'production' || !env.MEDIA_PRIVATE_HOST_ALLOWLIST.some(coversEveryAddress),
+    env => env.NODE_ENV !== 'production' || !env.MEDIA_PRIVATE_HOST_ALLOWLIST.some(isTooWide),
     {
       path: ['MEDIA_PRIVATE_HOST_ALLOWLIST'],
-      error: 'must not contain a range that covers every address (a /0 prefix) in production'
+      error: TOO_WIDE_IN_PRODUCTION
     }
   )
   .refine(env => env.SEND_QUEUE_MAX_TOTAL >= env.SEND_QUEUE_MAX_PER_SESSION, {

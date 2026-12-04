@@ -52,7 +52,8 @@ The checks run in that order: key, revocation, expiry, address, scope, session.
 
 `allowedCidrs` is a list of addresses or CIDRs (`203.0.113.7`, `10.0.0.0/8`, `2001:db8::/32`);
 empty means any address. An entry that does not parse matches nothing, so a corrupt list only
-denies. The environment key has no list.
+denies. The two families are apart: an IPv6 entry, `::/0` included, matches no IPv4 client, and an
+IPv4-mapped address (`::ffff:10.0.0.1`) is its IPv4 address. The environment key has no list.
 
 The client address is the socket peer. Behind reverse proxies set `TRUST_PROXY_HOPS` to the number of
 proxies in front of the gateway: the gateway then counts that many entries back from the end of
