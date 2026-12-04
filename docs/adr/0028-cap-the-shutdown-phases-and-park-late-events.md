@@ -1,7 +1,6 @@
-# 0028. Cap the shutdown phases and park the events of the messages kept back
+# ADR 0028: cap the shutdown phases and park the events of the messages kept back
 
-- Status: Accepted
-- Date: 2026-12-04
+Status: Accepted (2026-12-04)
 
 ## Context
 
@@ -34,17 +33,6 @@ it (reaction, edit, revoke, ack), which are not stored, went out at once, before
    `process.exit(130)` on `SIGINT`, skipping the whole graceful shutdown. It still kills the browser
    when the process exits.
 
-## Alternatives
-
-- Close the listening socket on the signal: `/ready` and `/metrics` would stop answering, and the Socket.IO
-  consumers share the server.
-- Keep publishing the late events at once: nothing is lost, but a consumer sees an edit or a revoke of a
-  message it never received.
-- Drop them: the order holds, and a revoke or an edit is lost for good.
-- A column or a table in Postgres: it needs a migration and a retention rule for data that normally lives
-  a few seconds; Redis already holds queued events with content, and it expires them by itself.
-- One shared deadline handed to every wait: every hook of Nest would have to receive it.
-
 ## Consequences
 
 - A delivery attempt or a retention run that takes more than 3 s at shutdown is cut and made again by the
@@ -55,3 +43,14 @@ it (reaction, edit, revoke, ack), which are not stored, went out at once, before
 - The parked lists hold message content, also with `STORE_MESSAGE_BODIES=false`, until they are published
   or expire.
 - The events are lost, as every follower is on a crash, when Redis cannot take the write.
+
+## Alternatives considered
+
+- Close the listening socket on the signal: `/ready` and `/metrics` would stop answering, and the Socket.IO
+  consumers share the server.
+- Keep publishing the late events at once: nothing is lost, but a consumer sees an edit or a revoke of a
+  message it never received.
+- Drop them: the order holds, and a revoke or an edit is lost for good.
+- A column or a table in Postgres: it needs a migration and a retention rule for data that normally lives
+  a few seconds; Redis already holds queued events with content, and it expires them by itself.
+- One shared deadline handed to every wait: every hook of Nest would have to receive it.
