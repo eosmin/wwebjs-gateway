@@ -108,8 +108,18 @@ function setup() {
   const sessions = {
     findById: jest.fn((id: string) => Promise.resolve(id === 'main' ? { id } : null))
   }
+  // The ids being put back in the queue right now
+  const requeuing = new Set<string>()
   const queue = {
-    enqueue: jest.fn<Promise<void>, [DeliveryJobData]>(() => Promise.resolve())
+    enqueue: jest.fn<Promise<void>, [DeliveryJobData]>(() => Promise.resolve()),
+    requeuing: async <T>(id: string, work: () => Promise<T>): Promise<T> => {
+      requeuing.add(id)
+      try {
+        return await work()
+      } finally {
+        requeuing.delete(id)
+      }
+    }
   }
   const service = new WebhookDeliveriesService(
     deliveries as unknown as DeliveriesRepository,
@@ -120,7 +130,7 @@ function setup() {
   const seed = (...rows: WebhookDelivery[]): void => {
     for (const row of rows) store.set(row.id, row)
   }
-  return { service, deliveries, sessions, queue, store, seed }
+  return { service, deliveries, sessions, queue, store, seed, requeuing }
 }
 
 const rejection = async (promise: Promise<unknown>): Promise<unknown> => {
@@ -546,5 +556,28 @@ describe('WebhookDeliveriesService.retryFailed', () => {
 
     expect(queue.enqueue).toHaveBeenCalledTimes(1)
     expect([...store.values()].filter(row => row.status === 'failed')).toHaveLength(1)
+  })
+})
+
+describe('WebhookDeliveriesService and the sweep of pending rows', () => {
+  // From before the row goes back to pending until its job is in the queue
+  it('says a delivery is being put back for the whole of its retry', async () => {
+    const { service, deliveries, queue, seed, requeuing } = setup()
+    seed(delivery(1))
+    const seen: boolean[] = []
+    const reset = deliveries.resetForRetry.getMockImplementation()
+    deliveries.resetForRetry.mockImplementationOnce(id => {
+      seen.push(requeuing.has(id))
+      return reset?.(id) ?? Promise.resolve(null)
+    })
+    queue.enqueue.mockImplementationOnce(job => {
+      seen.push(requeuing.has(job.deliveryId))
+      return Promise.resolve()
+    })
+
+    await service.retry(WEBHOOK_ID, uuid(1))
+
+    expect(seen).toEqual([true, true])
+    expect(requeuing.size).toBe(0)
   })
 })

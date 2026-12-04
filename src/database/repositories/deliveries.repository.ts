@@ -61,15 +61,19 @@ export class DeliveriesRepository {
     })
   }
 
-  // A delivered row is final: a late result of an earlier attempt must not undo it. Null when the
-  // delivery does not exist or is already delivered.
+  // A delivered row is final: a late result of an earlier attempt must not undo it. With
+  // `expectedAttempts` (the count the row had before this attempt) the row changes only while it
+  // still has that count, so a write repeated after its answer was lost counts the attempt once.
+  // False when nothing changed: no such delivery, already delivered, or already counted. One
+  // statement and nothing read after it: a failure it throws is a failure of the write.
   async recordAttempt(
     id: string,
     attempt: DeliveryAttempt,
-    at: Date
-  ): Promise<WebhookDelivery | null> {
+    at: Date,
+    expectedAttempts?: number
+  ): Promise<boolean> {
     const { count } = await this.prisma.webhookDelivery.updateMany({
-      where: { id, status: { not: 'success' } },
+      where: { id, status: { not: 'success' }, attempts: expectedAttempts },
       data: {
         status: attempt.status,
         attempts: { increment: 1 },
@@ -78,7 +82,7 @@ export class DeliveriesRepository {
         deliveredAt: attempt.status === 'success' ? at : undefined
       }
     })
-    return count === 0 ? null : this.findById(id)
+    return count > 0
   }
 
   // A manual retry of a dead letter: back to pending, the attempts already made stay counted. Null
