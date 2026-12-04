@@ -6,6 +6,19 @@ import type { HoldResult } from '../../src/services/send-policy.store.js'
 export class FakeHeldOptOutJournal extends HeldOptOutJournal {
   private readonly members = new Map<string, Set<string>>()
 
+  private readonly heldRemoves: Promise<void>[] = []
+
+  // The next `remove` acts only when the returned function is called: a slow disk
+  releaseNextRemove(): () => void {
+    let release!: () => void
+    this.heldRemoves.push(
+      new Promise<void>(done => {
+        release = done
+      })
+    )
+    return release
+  }
+
   add(sessionId: string, member: string, limit: number): Promise<HoldResult> {
     const held = this.members.get(sessionId) ?? new Set<string>()
     if (held.has(member)) return Promise.resolve('present')
@@ -18,9 +31,9 @@ export class FakeHeldOptOutJournal extends HeldOptOutJournal {
     return Promise.resolve([...(this.members.get(sessionId) ?? [])])
   }
 
-  remove(sessionId: string, members: string[]): Promise<void> {
+  async remove(sessionId: string, members: string[]): Promise<void> {
+    await this.heldRemoves.shift()
     for (const member of members) this.members.get(sessionId)?.delete(member)
-    return Promise.resolve()
   }
 
   drop(sessionId: string): Promise<void> {

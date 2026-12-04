@@ -116,7 +116,7 @@ function setup(env: Record<string, string> = {}) {
       store,
       journal
     )
-  return { policy: build(), build, world, suppressions, sessions, store }
+  return { policy: build(), build, world, suppressions, sessions, store, journal }
 }
 
 const intent = (over: Partial<SendIntent> = {}): SendIntent => ({
@@ -1423,6 +1423,41 @@ describe('SendPolicyService', () => {
       const third = await policy.holdIncoming('s1', 'a@c.us', 'stop')
 
       expect(third).toBeUndefined()
+      expect(await store.listHeldOptOuts('s1')).toHaveLength(1)
+    })
+
+    // The disk is slow to give its copy up, and a message of the same text arrives meanwhile
+    it('does not take from a new message the entry it is removing from both places', async () => {
+      const { policy, store, journal } = outage()
+      store.failing = true
+      const onDisk = await policy.holdIncoming('s1', 'a@c.us', 'stop')
+      store.failing = false
+      const inRedis = await policy.holdIncoming('s1', 'a@c.us', 'stop')
+      await onDisk?.(true)
+      const finish = journal.releaseNextRemove()
+
+      const removing = inRedis?.(true)
+      await jest.advanceTimersByTimeAsync(0)
+      await policy.holdIncoming('s1', 'a@c.us', 'stop')
+      finish()
+      await removing
+
+      const held = [...(await store.listHeldOptOuts('s1')), ...(await journal.list('s1'))]
+      expect(held).toHaveLength(1)
+    })
+
+    // The entry of the disk, which an unstored message counts on, joins the one of a live message
+    it('keeps the entry that a move from the disk made the only one', async () => {
+      const { policy, store } = outage()
+      store.failing = true
+      const unstored = await policy.holdIncoming('s1', 'a@c.us', 'stop')
+      await unstored?.(false)
+      store.failing = false
+      const later = await policy.holdIncoming('s1', 'a@c.us', 'stop')
+
+      await expect(policy.settleHeld('s1')).rejects.toThrow()
+      await later?.(true)
+
       expect(await store.listHeldOptOuts('s1')).toHaveLength(1)
     })
 

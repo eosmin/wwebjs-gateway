@@ -473,10 +473,14 @@ export class SendPolicyService {
     if (this.holdings.get(key) !== holding) return
     this.holdings.delete(key)
     if (holding.kept) return
-    if (holding.added.has('journal')) await this.journal.remove(sessionId, [member])
+    // Both asked for before any wait: a message that arrives from here on is behind them in each
+    // place, so it adds its own entry instead of counting on one that is leaving
+    const removals: Promise<void>[] = []
+    if (holding.added.has('journal')) removals.push(this.journal.remove(sessionId, [member]))
     if (holding.added.has('redis')) {
-      await this.io(this.store.releaseOptOuts(sessionId, [member]), 'held opt-out release')
+      removals.push(this.io(this.store.releaseOptOuts(sessionId, [member]), 'held opt-out release'))
     }
+    await Promise.all(removals)
   }
 
   // Compares what is held with the opt-out keywords and puts the chats that match on the
@@ -562,6 +566,9 @@ export class SendPolicyService {
     const waiting = await this.io(this.journal.list(sessionId), 'held opt-outs journal read')
     const moved: string[] = []
     for (const member of waiting) {
+      // The move can leave one entry where there were two: no live message may take it away
+      const holding = this.holdings.get(`${sessionId} ${member}`)
+      if (holding) holding.kept = true
       try {
         const held = await this.io(
           this.store.holdOptOut(sessionId, member, HELD_OPT_OUT_LIMIT),
