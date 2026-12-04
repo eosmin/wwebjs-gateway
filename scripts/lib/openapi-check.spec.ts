@@ -241,3 +241,27 @@ describe('findExampleProblems', () => {
     ])
   })
 })
+
+describe('findOpenApiProblems for a route that sends through the queue', () => {
+  const queued = (full: string, unavailable: string) =>
+    documentOf({
+      'x-scope': 'read',
+      parameters: [{ name: 'Idempotency-Key', in: 'header' }],
+      responses: { ...withBody, '429': { description: full }, '503': { description: unavailable } }
+    })
+
+  it('accepts one that lists both refusals of the queue', () => {
+    const document = queued('**SEND_QUEUE_FULL**: full', '**QUEUE_UNAVAILABLE**: down')
+
+    expect(findOpenApiProblems(document, [listing])).toEqual([])
+  })
+
+  it('reports each refusal of the queue it leaves out', () => {
+    const document = queued('**RATE_LIMITED**: slow down', '**DATABASE_UNAVAILABLE**: down')
+
+    expect(findOpenApiProblems(document, [listing])).toEqual([
+      'things.list: takes an Idempotency-Key but does not list SEND_QUEUE_FULL',
+      'things.list: takes an Idempotency-Key but does not list QUEUE_UNAVAILABLE'
+    ])
+  })
+})

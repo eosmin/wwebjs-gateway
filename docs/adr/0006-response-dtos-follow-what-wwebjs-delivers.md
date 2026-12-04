@@ -115,3 +115,5 @@ call or message made a whole listing a `500`.
   schemas, and a wrong shape would reach clients without anyone noticing.
 - **Default every missing string to `''`.** Rejected: an empty `pushname` or `hexColor` is false data;
   an absent field says the truth.
+
+**Addendum (PR `fix/contracts-mappers`).** A missing flag that the data still tells is read from it instead of being `false`: `isUser` and `isGroup` of a contact (and `isGroup` of a chat) from the server of the id, and `isMuted` of a chat or channel from `muteExpiration` (`-1`, a mute without an end, or a time to come). `muteExpiration` is only given when it is a time.

@@ -74,6 +74,30 @@ class ProbeController {
     throw new ZodSerializationException(result.error)
   }
 
+  @Get('serialization-union')
+  serializationUnion(): never {
+    const result = z
+      .object({
+        contact: z.union([z.object({ phone: z.string() }), z.object({ lid: z.string() })])
+      })
+      .safeParse({ contact: { pushname: 'Secret Name' } })
+    if (result.success) throw new Error('unreachable')
+    throw new ZodSerializationException(result.error)
+  }
+
+  @Get('serialization-list')
+  serializationList(): never {
+    const item = z.union([
+      z.object({ id: z.string(), a: z.string() }),
+      z.object({ id: z.string(), b: z.string() })
+    ])
+    const result = z.object({ items: z.array(item) }).safeParse({
+      items: Array.from({ length: 30 }, () => ({}))
+    })
+    if (result.success) throw new Error('unreachable')
+    throw new ZodSerializationException(result.error)
+  }
+
   @Get('http-exception')
   httpException(): never {
     throw new BadRequestException('bad shape')
@@ -219,6 +243,30 @@ describe('AllExceptionsFilter', () => {
       const lines = logged.mock.calls.map(call => String(call[0]))
       expect(lines).toContain('A response failed its schema at: isEnterprise [invalid_type]')
       expect(lines.join(' ')).not.toContain('Secret Name')
+    })
+
+    // A union reports one issue that holds those of every branch: its path alone says nothing
+    it('names the fields inside a union a response failed', async () => {
+      const logged = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined)
+
+      await get('/probe/serialization-union')
+
+      const lines = logged.mock.calls.map(call => String(call[0]))
+      expect(lines).toContain(
+        'A response failed its schema at: contact.phone [invalid_type], contact.lid [invalid_type]'
+      )
+      expect(lines.join(' ')).not.toContain('Secret Name')
+    })
+
+    it('writes each field once and a bounded number of them', async () => {
+      const logged = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined)
+
+      await get('/probe/serialization-list')
+
+      const line = logged.mock.calls.map(call => String(call[0])).find(l => l.includes('schema at'))
+      expect(line?.match(/items\.0\.id /g)).toHaveLength(1)
+      expect(line?.match(/\[invalid_type\]/g)).toHaveLength(20)
+      expect(line).toMatch(/and 70 more$/)
     })
 
     it('treats a ZodError nobody mapped as a failure of the gateway, not of the caller', async () => {

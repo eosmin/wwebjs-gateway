@@ -50,6 +50,7 @@ interface ErrorResponse {
 }
 
 const TOO_MANY_REQUESTS = 429
+const SERVICE_UNAVAILABLE = 503
 // The global rate limit (RateLimitGuard, an APP_GUARD) runs before every route, the public ones and a
 // request with no key included, and a gateway that is stopping refuses before any route; every
 // operation can answer both, so it is not the business of each @WaOperation to say so
@@ -57,7 +58,8 @@ const EVERY_OPERATION_ERRORS: readonly ErrorCode[] = [
   ErrorCode.RATE_LIMITED,
   ErrorCode.SHUTTING_DOWN
 ]
-// What a 429 carries besides the body: the seconds to wait, from the throttler and from the send queue
+// What a 429 and a 503 carry besides the body: the seconds to wait. The one exception is a send job
+// that already failed with such a code, answered again later: it has none, so the header is optional
 const RETRY_AFTER_HEADERS: NonNullable<ErrorResponse['headers']> = {
   'Retry-After': {
     description: 'Seconds to wait before the request is repeated.',
@@ -78,7 +80,9 @@ function errorResponses(codes: readonly ErrorCode[]): Record<string, ErrorRespon
         description: group
           .map(code => `**${code}**: ${ERROR_DEFINITIONS[code].meaning}`)
           .join('\n\n'),
-        ...(status === TOO_MANY_REQUESTS && { headers: RETRY_AFTER_HEADERS }),
+        ...((status === TOO_MANY_REQUESTS || status === SERVICE_UNAVAILABLE) && {
+          headers: RETRY_AFTER_HEADERS
+        }),
         content: { [JSON_MEDIA]: { schema: { $ref: `#/components/schemas/${ERROR_SCHEMA}` } } }
       }
     ])

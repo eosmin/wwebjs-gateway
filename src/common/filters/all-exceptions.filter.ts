@@ -18,6 +18,7 @@ import { REQUEST_ID_HEADER } from '../../infra/logger/logger.config.js'
 import { scrubInboundToken } from '../../infra/logger/redaction.js'
 import { AppError, ErrorCode, ServiceBusyError } from '../errors.js'
 import { LogThrottle } from '../lib/log-throttle.js'
+import { leafIssues } from '../lib/zod-issues.js'
 
 // The body of every error response (TDD §6.11)
 export interface ErrorBody {
@@ -41,6 +42,7 @@ const DATABASE_UNAVAILABLE_MESSAGE = 'The database cannot be reached; repeat the
 // What a client waits before it repeats a request refused because Postgres is down
 const DATABASE_RETRY_AFTER_SECONDS = 5
 const DATABASE_LOG_INTERVAL_MS = 30_000
+const LOGGED_FIELDS = 20
 const FIRST_CLIENT_ERROR = 400
 const FIRST_SERVER_ERROR = 500
 
@@ -131,9 +133,16 @@ function failedSchemaFields(exception: unknown): string | undefined {
   if (!(exception instanceof ZodSerializationException)) return undefined
   const zodError = exception.getZodError()
   if (!(zodError instanceof z.ZodError)) return undefined
-  return zodError.issues
-    .map(issue => `${issue.path.join('.') || '(root)'} [${issue.code}]`)
-    .join(', ')
+  // Once each (the branches of a union repeat them) and only so many: one response can fail in
+  // every item of a long list
+  const fields = [
+    ...new Set(
+      leafIssues(zodError).map(issue => `${issue.path.join('.') || '(root)'} [${issue.code}]`)
+    )
+  ]
+  const more = fields.length - LOGGED_FIELDS
+  const shown = fields.slice(0, LOGGED_FIELDS).join(', ')
+  return more > 0 ? `${shown} and ${more} more` : shown
 }
 
 @Catch()
