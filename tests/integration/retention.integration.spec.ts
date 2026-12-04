@@ -319,6 +319,24 @@ describe('retention (integration)', () => {
       expect(received.filter(id => id === row.id)).toHaveLength(1)
     })
 
+    // Its job finished, so there is nothing to wait half an hour for
+    it('settles a young row whose job finished and left it pending', async () => {
+      const row = await pendingRow(18, 5 * MINUTE)
+      await get(queueService).enqueue({
+        deliveryId: row.id,
+        webhookId: randomUUID(),
+        envelope: envelope(18)
+      })
+      await until(async () => {
+        const states = await get(queueService).jobStates()
+        return states.get(row.id) === 'completed' ? true : undefined
+      }, 'the job to finish as dropped')
+
+      await get(retention).sweepPending()
+
+      expect((await statusOf(row.id))?.status).toBe('failed')
+    })
+
     // A job that ended without an attempt says nothing of the receiver: the sweep cannot claim delivery
     it('still sends to the dead letters a row whose job finished without sending', async () => {
       const row = await pendingRow(15, 45 * MINUTE)

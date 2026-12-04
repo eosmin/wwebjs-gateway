@@ -12,7 +12,11 @@ import { retry } from '../common/lib/retry.js'
 import type { SsrfPolicy } from '../common/lib/ssrf.js'
 import { APP_CONFIG } from '../config/config.module.js'
 import type { AppConfig } from '../config/env.schema.js'
-import { isDatabaseUnavailable, isRetrySafeDbError } from '../database/db-errors.js'
+import {
+  isDatabaseUnavailable,
+  isRetrySafeDbError,
+  isTransientDbError
+} from '../database/db-errors.js'
 import type { Webhook, WebhookDelivery } from '../database/models.js'
 import {
   type DeliveryAttempt,
@@ -54,12 +58,15 @@ const CLOSE_TIMEOUT_MS = 3000
 // So an attempt cut by more than one deploy is made again instead of ending as a dead letter
 const MAX_STALLS = 5
 const PING_EVENT = 'ping'
-// The write of an attempt is tried this many times in all, with a short, jittered pause between them
-// (up to 100 ms, then up to 200 ms; the 400 ms cap is never reached with three tries): the job
-// closes within about 300 ms of waiting at most
-const RECORD_ATTEMPTS = 3
+// The write of an attempt is tried this many times in all, with a jittered pause between them (up to
+// 100 ms, doubling to 1.6 s: about 3 s of pauses at most). A database that hangs instead of failing
+// gets no new try once the budget is spent: the job holds a slot of the worker meanwhile.
+const RECORD_ATTEMPTS = 6
 const RECORD_BACKOFF_MS = 100
-const RECORD_BACKOFF_MAX_MS = 400
+const RECORD_BACKOFF_MAX_MS = 2000
+const RECORD_BUDGET_MS = 10_000
+// Tries once the shutdown has started: the close waits for the jobs in hand, not for long pauses
+const RECORD_ATTEMPTS_CLOSING = 3
 
 // A delivery that finds its webhook at the limit of deliveries in flight goes back to the queue for
 // this long (plus up to the same again, so the deferred ones do not return together)
@@ -68,6 +75,12 @@ const DEFER_MS = 500
 // same again) and asks again, for as long as the outage lasts
 const DATABASE_DEFER_MS = 5000
 const DATABASE_LOG_INTERVAL_MS = 30_000
+// A job that cannot be moved back (Redis refuses the write: out of memory, a replica, loading) is
+// moved again: letting the failure through spends an attempt on a delivery that was never sent.
+// About 16 s of pauses at most.
+const MOVE_ATTEMPTS = 8
+const MOVE_BACKOFF_MS = 250
+const MOVE_BACKOFF_MAX_MS = 4000
 
 const DISABLED = 'The webhook is disabled'
 const NO_CREDENTIAL = 'The event is stored without its credential and cannot be sent again'
@@ -106,6 +119,8 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(DeliveryProcessor.name)
   private readonly userAgent = `wwebjs-gateway/${readPackageInfo().gatewayVersion}`
   private worker: Worker | undefined
+  // Set at shutdown: nothing is tried again past it, the worker is waiting for the jobs in hand
+  private closing = false
   // The deliveries of each webhook in flight in this process. The gateway runs as one instance, so
   // memory is the right place for the count (a second instance would hold a limit of its own).
   private readonly inFlight = new Map<string, number>()
@@ -152,6 +167,7 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
 
   // The shutdown calls it beside the other consumers; a second call does nothing
   async stop(): Promise<void> {
+    this.closing = true
     const worker = this.worker
     this.worker = undefined
     if (worker === undefined) return
@@ -173,7 +189,7 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
     // limit, its deliveries would take every slot of the worker and the other webhooks would wait.
     // The check comes first, so a deferred job costs no read of the database on each pass.
     if (!this.acquire(webhookId)) {
-      await job.moveToDelayed(Date.now() + DEFER_MS + Math.random() * DEFER_MS, token)
+      await this.moveBack(job, token, () => DEFER_MS + Math.random() * DEFER_MS)
       // BullMQ leaves the job in the delayed set, and the attempt does not count
       throw new DelayedError()
     }
@@ -210,7 +226,20 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
       const more = line.suppressed === 0 ? '' : ` (${line.suppressed} more since the last line)`
       this.logger.error(`The database cannot be reached; deliveries wait for it${more}`)
     }
-    await job.moveToDelayed(Date.now() + DATABASE_DEFER_MS * (1 + Math.random()), token)
+    await this.moveBack(job, token, () => DATABASE_DEFER_MS * (1 + Math.random()))
+  }
+
+  private async moveBack(
+    job: DeliveryJob,
+    token: string | undefined,
+    delayMs: () => number
+  ): Promise<void> {
+    await retry(() => job.moveToDelayed(Date.now() + delayMs(), token), {
+      attempts: MOVE_ATTEMPTS,
+      baseDelayMs: MOVE_BACKOFF_MS,
+      maxDelayMs: MOVE_BACKOFF_MAX_MS,
+      shouldRetry: error => !this.closing && !isRefusedByQueue(error)
+    })
   }
 
   private async attempt(job: DeliveryJob, data: DeliveryJobData): Promise<DeliveryOutcome> {
@@ -253,11 +282,11 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
       this.metrics.metrics.webhookDeliveries.inc({ result: 'success' })
       return 'delivered'
     }
-    await this.record(deliveryId, {
-      status: last ? 'failed' : 'pending',
-      statusCode: outcome.statusCode,
-      error: outcome.error
-    })
+    await this.record(
+      deliveryId,
+      { status: last ? 'failed' : 'pending', statusCode: outcome.statusCode, error: outcome.error },
+      row?.attempts
+    )
     this.metrics.metrics.webhookDeliveries.inc({ result: last ? 'failed' : 'retry' })
     this.logger.warn(
       `Delivery ${deliveryId} to webhook ${webhookId} failed (${envelope.event}, attempt ${job.attemptsMade + 1}${last ? ', the last' : ''}): ${outcome.error}`
@@ -364,20 +393,47 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  // Writes the result of an attempt, again after a failure of the database that waiting can cure and
-  // that left the write undone (the write adds 1 to `attempts`, so a connection lost with the outcome
-  // unknown is not written again: it could count the attempt twice; a delivery left pending for
-  // that reason is closed by the retention sweep). It never throws: the receiver has the event (or the
+  // Writes the result of an attempt, again after a failure of the database that waiting can cure.
+  // A write that can run twice without counting twice is repeated even when the connection dropped
+  // with its outcome unknown: a success (a delivered row never changes again), and a failure bound to
+  // the attempts the row had before it. A failure of a row that could not be read is repeated only
+  // when the write was certainly not made. It never throws: the receiver has the event (or the
   // attempt is already counted by the queue), so a row that cannot be written must not make the job
-  // run again.
-  private async record(deliveryId: string, attempt: DeliveryAttempt): Promise<void> {
+  // run again; the retention sweep settles it.
+  private async record(
+    deliveryId: string,
+    attempt: DeliveryAttempt,
+    attemptsBefore?: number
+  ): Promise<void> {
+    const repeatable = attempt.status === 'success' || attemptsBefore !== undefined
+    const curable = repeatable ? isTransientDbError : isRetrySafeDbError
+    const startedAt = performance.now()
     try {
-      await retry(() => this.deliveries.recordAttempt(deliveryId, attempt, new Date()), {
-        attempts: RECORD_ATTEMPTS,
-        baseDelayMs: RECORD_BACKOFF_MS,
-        maxDelayMs: RECORD_BACKOFF_MAX_MS,
-        shouldRetry: isRetrySafeDbError
-      })
+      await retry(
+        async tried => {
+          const written = await this.deliveries.recordAttempt(
+            deliveryId,
+            attempt,
+            new Date(),
+            attemptsBefore
+          )
+          // On a repeat it only means the earlier try had made it
+          if (!written && tried === 1 && attemptsBefore !== undefined) {
+            this.logger.warn(
+              `The attempt of delivery ${deliveryId} was not written over a row that changed`
+            )
+          }
+        },
+        {
+          attempts: RECORD_ATTEMPTS,
+          baseDelayMs: RECORD_BACKOFF_MS,
+          maxDelayMs: RECORD_BACKOFF_MAX_MS,
+          shouldRetry: (error, tried) =>
+            (!this.closing || tried < RECORD_ATTEMPTS_CLOSING) &&
+            performance.now() - startedAt < RECORD_BUDGET_MS &&
+            curable(error)
+        }
+      )
     } catch (error: unknown) {
       this.logger.error(
         `The attempt of delivery ${deliveryId} could not be recorded: ${errorKind(error)}`
@@ -403,5 +459,10 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
     }
   }
 }
+
+// BullMQ numbers the refusals of its own scripts (the job is gone, its lock is lost, it is no
+// longer active): asking again gets the same answer. A failure of Redis carries no number.
+const isRefusedByQueue = (error: unknown): boolean =>
+  error instanceof Error && 'code' in error && typeof error.code === 'number'
 
 const errorKind = (error: unknown): string => (error instanceof Error ? error.name : typeof error)

@@ -26,6 +26,8 @@ const LOOPBACK = '127.0.0.1'
 const SECRET = 'whsec_current'
 const SENTINEL = 'sentinel-message-text'
 
+const realRetry = jest.requireActual<typeof retryModule>('../common/lib/retry.js').retry
+
 const workers: {
   name: string
   options: Record<string, unknown>
@@ -47,12 +49,17 @@ jest.mock('../database/db-errors.js', () => {
   // The real classifier for everything the fake name does not cover
   const actual = jest.requireActual<{
     isRetrySafeDbError(error: unknown): boolean
+    isTransientDbError(error: unknown): boolean
     isDatabaseUnavailable(error: unknown): boolean
   }>('../database/db-errors.js')
   return {
     isDatabaseUnavailable: (error: unknown) =>
       (error instanceof Error && error.name === 'DatabaseDownError') ||
       actual.isDatabaseUnavailable(error),
+    isTransientDbError: (error: unknown) =>
+      (error instanceof Error &&
+        ['TransientDatabaseError', 'LostConnectionError'].includes(error.name)) ||
+      actual.isTransientDbError(error),
     isRetrySafeDbError: (error: unknown) =>
       (error instanceof Error && error.name === 'TransientDatabaseError') ||
       actual.isRetrySafeDbError(error)
@@ -170,16 +177,18 @@ describe('DeliveryProcessor', () => {
         : Promise.resolve(row)
     })
     const row: { current: Partial<WebhookDelivery> | null } = {
-      current: { id: 'd1', webhookId: 'w1', status: 'pending' }
+      current: { id: 'd1', webhookId: 'w1', status: 'pending', attempts: 2 }
     }
     const attempts: DeliveryAttempt[] = []
     const findById = jest.fn((_id: string) =>
       Promise.resolve(row.current as WebhookDelivery | null)
     )
-    const recordAttempt = jest.fn((_id: string, attempt: DeliveryAttempt, _at: Date) => {
-      attempts.push(attempt)
-      return Promise.resolve(row.current as WebhookDelivery | null)
-    })
+    const recordAttempt = jest.fn(
+      (_id: string, attempt: DeliveryAttempt, _at: Date, _expected?: number) => {
+        attempts.push(attempt)
+        return Promise.resolve(true)
+      }
+    )
     const failUnqueued = jest.fn((_id: string, _error: string) => Promise.resolve())
     const metrics = new MetricsService()
     const abandoned = new Set<string>()
@@ -327,6 +336,79 @@ describe('DeliveryProcessor', () => {
       await first
     })
 
+    describe('a deferral the queue does not take at once', () => {
+      // The pauses between the tries are zero: nothing here depends on the clock
+      beforeEach(() => {
+        jest.spyOn(Math, 'random').mockReturnValue(0)
+      })
+      const refused = (): Error =>
+        new Error("OOM command not allowed when used memory > 'maxmemory'")
+      const atLimit = async () => {
+        const { open, arrival } = hold()
+        const context = setup({ env: limited })
+        const first = context.processor.process(job())
+        await arrival
+        return { ...context, open, first }
+      }
+
+      // Throwing anything else would spend an attempt on a delivery that was never sent
+      it('moves the job again, and no attempt is spent', async () => {
+        const { processor, open, first } = await atLimit()
+        const second = job()
+        jest.mocked(second.moveToDelayed).mockRejectedValueOnce(refused())
+
+        await expect(processor.process(second, 'token')).rejects.toBeInstanceOf(DelayedError)
+
+        expect(second.moveToDelayed).toHaveBeenCalledTimes(2)
+        open()
+        await first
+      })
+
+      it('gives up after a bounded number of tries and lets the failure through', async () => {
+        const { processor, open, first } = await atLimit()
+        const second = job()
+        jest.mocked(second.moveToDelayed).mockRejectedValue(refused())
+        jest
+          .spyOn(retryModule, 'retry')
+          .mockImplementation((operation, options) =>
+            realRetry(operation, { ...options, sleep: () => Promise.resolve() })
+          )
+
+        await expect(processor.process(second, 'token')).rejects.toThrow('OOM')
+
+        expect(second.moveToDelayed).toHaveBeenCalledTimes(8)
+        open()
+        await first
+      })
+
+      // BullMQ answers these with a number: the job is gone or held by another, for good
+      it('does not move again a job the queue says is no longer its own', async () => {
+        const { processor, open, first } = await atLimit()
+        const second = job()
+        jest
+          .mocked(second.moveToDelayed)
+          .mockRejectedValue(Object.assign(new Error('Missing lock for job 1'), { code: -2 }))
+
+        await expect(processor.process(second, 'token')).rejects.toThrow('Missing lock')
+
+        expect(second.moveToDelayed).toHaveBeenCalledTimes(1)
+        open()
+        await first
+      })
+
+      it('moves the job again when the database is down too', async () => {
+        const { processor, require } = setup()
+        const down = Object.assign(new Error('down'), { name: 'DatabaseDownError' })
+        require.mockRejectedValueOnce(down)
+        const waiting = job()
+        jest.mocked(waiting.moveToDelayed).mockRejectedValueOnce(refused())
+
+        await expect(processor.process(waiting, 'token')).rejects.toBeInstanceOf(DelayedError)
+
+        expect(waiting.moveToDelayed).toHaveBeenCalledTimes(2)
+      })
+    })
+
     it('gives the slot back when the delivery ends without a request', async () => {
       const { processor } = setup({ env: limited, webhooks: [undefined, webhook()] })
       await expect(processor.process(job())).resolves.toBe('dropped')
@@ -372,7 +454,8 @@ describe('DeliveryProcessor', () => {
       expect(recordAttempt).toHaveBeenCalledWith(
         'd1',
         { status: 'success', statusCode: 200 },
-        expect.any(Date)
+        expect.any(Date),
+        undefined
       )
     })
 
@@ -706,41 +789,92 @@ describe('DeliveryProcessor', () => {
         expect(logged.join('\n')).not.toContain('could not be recorded')
       })
 
-      it('tries three times in all, then gives up without throwing and says only the kind of error', async () => {
+      it('tries six times in all, then gives up without throwing and says only the kind of error', async () => {
         const { processor, recordAttempt } = setup()
         recordAttempt.mockRejectedValue(transient())
 
         await expect(processor.process(job())).resolves.toBe('delivered')
 
-        expect(recordAttempt).toHaveBeenCalledTimes(3)
+        expect(recordAttempt).toHaveBeenCalledTimes(6)
         const log = logged.filter(line => line.includes('could not be recorded'))
         expect(log).toHaveLength(1)
         expect(log[0]).toContain('TransientDatabaseError')
         expect(log[0]).not.toContain('connection lost')
       })
 
-      it('does not write again after a connection lost with the outcome unknown, which could count the attempt twice', async () => {
+      const lost = (): Error => {
+        const error = new Error('connection lost after the commit')
+        error.name = 'LostConnectionError'
+        return error
+      }
+
+      // A delivered row never changes again, so writing the success twice cannot count it twice
+      it('writes a success again after a connection lost with the outcome unknown', async () => {
         const { processor, recordAttempt } = setup()
-        const lost = new Error('connection lost after the commit')
-        lost.name = 'LostConnectionError'
-        recordAttempt.mockRejectedValue(lost)
+        recordAttempt.mockRejectedValueOnce(lost())
 
         await expect(processor.process(job())).resolves.toBe('delivered')
+
+        expect(recordAttempt).toHaveBeenCalledTimes(2)
+        expect(recordAttempt.mock.calls[1]?.[3]).toBeUndefined()
+      })
+
+      // The attempts the row had when the job read it tell a write that landed from one that did not
+      it('writes a failure again after a lost connection, bound to the attempts the row had', async () => {
+        answer = () => ({ status: 500 })
+        const { processor, recordAttempt } = setup()
+        recordAttempt.mockRejectedValueOnce(lost())
+
+        await expect(processor.process(job())).rejects.toBeInstanceOf(DeliveryAttemptFailed)
+
+        expect(recordAttempt).toHaveBeenCalledTimes(2)
+        expect(recordAttempt.mock.calls.map(call => call[3])).toEqual([2, 2])
+      })
+
+      it('does not write a failure again after a lost connection when the row could not be read', async () => {
+        answer = () => ({ status: 500 })
+        const { processor, recordAttempt, findById } = setup()
+        findById.mockRejectedValue(new Error('database down'))
+        recordAttempt.mockRejectedValue(lost())
+
+        await expect(processor.process(job())).rejects.toBeInstanceOf(DeliveryAttemptFailed)
 
         expect(recordAttempt).toHaveBeenCalledTimes(1)
       })
 
-      it('uses the real classifier: a connection that was refused is written again, one reset mid-write is not', async () => {
-        const socketError = (code: string): Error => Object.assign(new Error('boom'), { code })
-        const refused = setup()
-        refused.recordAttempt.mockRejectedValueOnce(socketError('ECONNREFUSED'))
-        await refused.processor.process(job())
-        expect(refused.recordAttempt).toHaveBeenCalledTimes(2)
+      // The close waits for the jobs in hand, but not for a long run of pauses
+      it('writes three times at most once the worker is closing', async () => {
+        const { processor, recordAttempt } = setup()
+        processor.onModuleInit()
+        recordAttempt.mockImplementation(async () => {
+          await processor.onModuleDestroy()
+          throw transient()
+        })
 
-        const reset = setup()
-        reset.recordAttempt.mockRejectedValueOnce(socketError('ECONNRESET'))
-        await reset.processor.process(job())
-        expect(reset.recordAttempt).toHaveBeenCalledTimes(1)
+        await expect(processor.process(job())).resolves.toBe('delivered')
+
+        expect(recordAttempt).toHaveBeenCalledTimes(3)
+      })
+
+      // Someone else counted an attempt meanwhile: the row keeps its old error until the sweep
+      it('says so when the write of a failure changes nothing at the first try', async () => {
+        answer = () => ({ status: 500 })
+        const { processor, recordAttempt } = setup()
+        recordAttempt.mockResolvedValueOnce(false)
+
+        await expect(processor.process(job())).rejects.toBeInstanceOf(DeliveryAttemptFailed)
+
+        expect(logged.join('\n')).toContain('was not written over a row that changed')
+      })
+
+      it('says nothing when a repeated write finds the first one made', async () => {
+        answer = () => ({ status: 500 })
+        const { processor, recordAttempt } = setup()
+        recordAttempt.mockRejectedValueOnce(lost()).mockResolvedValueOnce(false)
+
+        await expect(processor.process(job())).rejects.toBeInstanceOf(DeliveryAttemptFailed)
+
+        expect(logged.join('\n')).not.toContain('was not written over')
       })
 
       it('does not write again after an error that waiting cannot cure', async () => {
@@ -762,14 +896,13 @@ describe('DeliveryProcessor', () => {
         expect(recordAttempt).toHaveBeenCalledTimes(2)
       })
 
-      it('waits less than a second in all, even with the longest pauses', async () => {
+      it('waits less than four seconds in all, even with the longest pauses', async () => {
         jest.spyOn(Math, 'random').mockReturnValue(0.999999)
         const { processor, recordAttempt } = setup()
         recordAttempt.mockRejectedValue(transient())
         // The pauses are recorded, not slept: a measure of the real clock would count the load of the
         // machine as waiting
         const pauses: number[] = []
-        const realRetry = jest.requireActual<typeof retryModule>('../common/lib/retry.js').retry
         jest.spyOn(retryModule, 'retry').mockImplementation((operation, options) =>
           realRetry(operation, {
             ...options,
@@ -782,9 +915,9 @@ describe('DeliveryProcessor', () => {
 
         await processor.process(job())
 
-        expect(recordAttempt).toHaveBeenCalledTimes(3)
-        expect(pauses).toEqual([100, 200])
-        expect(pauses.reduce((total, ms) => total + ms, 0)).toBeLessThan(1000)
+        expect(recordAttempt).toHaveBeenCalledTimes(6)
+        expect(pauses).toEqual([100, 200, 400, 800, 1600])
+        expect(pauses.reduce((total, ms) => total + ms, 0)).toBeLessThan(4000)
       })
     })
 
