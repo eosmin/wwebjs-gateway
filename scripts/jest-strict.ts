@@ -4,9 +4,10 @@
 import { spawn } from 'node:child_process'
 import { argv, exit, stderr, stdout } from 'node:process'
 
+import { jestNodeArgs } from './lib/jest-command.js'
 import { hasWorkerLeak } from './lib/jest-leak.js'
 
-const child = spawn('pnpm', ['exec', 'jest', ...argv.slice(2)], {
+const child = spawn('pnpm', ['exec', 'node', ...jestNodeArgs(argv.slice(2))], {
   stdio: ['inherit', 'pipe', 'pipe'],
   // The pipes below are not a terminal, so Jest would drop its colors
   env: { ...process.env, FORCE_COLOR: stdout.isTTY ? '1' : (process.env['FORCE_COLOR'] ?? '0') }

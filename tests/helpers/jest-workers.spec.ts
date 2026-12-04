@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 
-// Every worker holds about 500 MB when the run ends, and all of them die at the same moment. Jest gives
-// each one 500 ms, most of which the system spends taking that memory back: with a worker per core
-// (11 on a 12-core laptop) healthy workers needed 150 to 450 ms and runs failed on the slow ones.
+// All the workers die at the same moment when the run ends, and Jest gives each one 500 ms: with a
+// worker per core (11 on a 12-core laptop) healthy workers needed 150 to 450 ms and runs failed on the
+// slow ones. What each one holds when it dies is the business of `scripts/lib/jest-command.ts`.
 describe('the number of Jest workers', () => {
   const config = join(__dirname, '../../jest.config.cts')
   // Read in a Node of its own, which can claim any number of cores before it loads the configuration
