@@ -65,6 +65,9 @@ function coversEveryAddress(entry: string): boolean {
   return /\/0+$/.test(entry)
 }
 
+// A media travels as base64 in its job; the margin is for the rest of the send (its text, its options)
+const largestSendBytes = (mediaBytes: number): number => Math.ceil(mediaBytes / 3) * 4 + 1_048_576
+
 export const envSchema = z
   .object({
     // Core
@@ -282,6 +285,12 @@ export const envSchema = z
     ),
     SEND_QUEUE_MAX_TOTAL: count(2000, { min: 1 }).describe(
       'Sends all the sessions together may have waiting or running; the next one is refused with 429 SEND_QUEUE_FULL'
+    ),
+    SEND_QUEUE_MAX_BYTES_PER_SESSION: count(134217728, { min: 1 }).describe(
+      'Bytes the sends of a session may take in Redis while they wait or run, media included as base64; a send that does not fit is refused with 429 SEND_QUEUE_FULL. At least what the largest media (MAX_MEDIA_BYTES) takes'
+    ),
+    SEND_QUEUE_MAX_BYTES_TOTAL: count(268435456, { min: 1 }).describe(
+      'Bytes the sends of all the sessions together may take in Redis while they wait or run. Keep the maxmemory of Redis well above it'
     ),
     SEND_ENQUEUE_TIMEOUT_MS: count(5000, { min: 1 }).describe(
       'Milliseconds the gateway waits for Redis to accept a send before it answers 503 QUEUE_UNAVAILABLE, or a webhook delivery before it is marked failed'
@@ -504,6 +513,15 @@ export const envSchema = z
   .refine(env => env.SEND_QUEUE_MAX_TOTAL >= env.SEND_QUEUE_MAX_PER_SESSION, {
     path: ['SEND_QUEUE_MAX_TOTAL'],
     error: 'must not be smaller than SEND_QUEUE_MAX_PER_SESSION'
+  })
+  .refine(env => env.SEND_QUEUE_MAX_BYTES_TOTAL >= env.SEND_QUEUE_MAX_BYTES_PER_SESSION, {
+    path: ['SEND_QUEUE_MAX_BYTES_TOTAL'],
+    error: 'must not be smaller than SEND_QUEUE_MAX_BYTES_PER_SESSION'
+  })
+  // Otherwise a media the gateway accepts could never be queued, and the 429 would ask to retry
+  .refine(env => env.SEND_QUEUE_MAX_BYTES_PER_SESSION >= largestSendBytes(env.MAX_MEDIA_BYTES), {
+    path: ['SEND_QUEUE_MAX_BYTES_PER_SESSION'],
+    error: 'must hold a send of MAX_MEDIA_BYTES: its base64 (4/3 of it) plus 1 MiB'
   })
   .refine(env => env.HTTP_HEADERS_TIMEOUT_MS <= env.HTTP_REQUEST_TIMEOUT_MS, {
     path: ['HTTP_HEADERS_TIMEOUT_MS'],

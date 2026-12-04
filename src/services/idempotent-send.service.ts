@@ -79,6 +79,12 @@ export class IdempotentSendService {
     this.queue.assertAvailable()
   }
 
+  // Throws SEND_QUEUE_FULL (429) while the queue has no room. Callers check it before costly work
+  // (downloading media), after the replay of a key, which takes no room
+  async ensureRoom(sessionId: string): Promise<void> {
+    await this.queue.ensureRoom(sessionId)
+  }
+
   // The stored answer of a key that was used before, or undefined when it was not. It queues and
   // claims nothing, so a caller can look before it does work a replay does not need (resolving the
   // recipient, downloading media) and before the send policy, which may say no by now to a request

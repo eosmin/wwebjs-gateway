@@ -63,6 +63,8 @@ const DEFAULTS = {
   MEDIA_FETCH_CONCURRENCY: 4,
   SEND_QUEUE_MAX_PER_SESSION: 500,
   SEND_QUEUE_MAX_TOTAL: 2000,
+  SEND_QUEUE_MAX_BYTES_PER_SESSION: 134217728,
+  SEND_QUEUE_MAX_BYTES_TOTAL: 268435456,
   SEND_ENQUEUE_TIMEOUT_MS: 5000,
   MEDIA_FETCH_TIMEOUT_MS: 30000,
   CONVERSATION_WINDOW_HOURS: 24,
@@ -272,6 +274,14 @@ describe('envSchema', () => {
       { SEND_QUEUE_MAX_PER_SESSION: '100', SEND_QUEUE_MAX_TOTAL: '50' }
     ],
     ['a queue of no sends', { SEND_QUEUE_MAX_PER_SESSION: '0' }],
+    [
+      'a total byte budget smaller than the one of a session',
+      { SEND_QUEUE_MAX_BYTES_PER_SESSION: '100000000', SEND_QUEUE_MAX_BYTES_TOTAL: '90000000' }
+    ],
+    [
+      'a byte budget of a session that cannot hold the largest media',
+      { MAX_MEDIA_BYTES: '3000000', SEND_QUEUE_MAX_BYTES_PER_SESSION: '4000000' }
+    ],
     ['an enqueue timeout of 0', { SEND_ENQUEUE_TIMEOUT_MS: '0' }],
     ['a negative connection timeout', { HTTP_CONNECTION_TIMEOUT_MS: '-1' }],
     [

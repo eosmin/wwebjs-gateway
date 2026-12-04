@@ -6,6 +6,7 @@ import { resolveTypingMs, typingSegments } from '../common/lib/humanize.js'
 import { IntervalThrottle } from '../common/lib/throttle.js'
 import { isChannelId } from '../common/lib/wa-id.js'
 import type { AppConfig } from '../config/env.schema.js'
+import { isRedisOutOfMemory } from '../infra/redis/redis-errors.js'
 import type { MessageDto } from '../types/dto.js'
 import { PolicyRule } from '../types/send-policy.dto.js'
 import { WaDisconnectedError, WaMappingError, WaTimeoutError } from '../whatsapp/wa-errors.js'
@@ -17,7 +18,8 @@ import {
   reviveContent,
   toErrorBody,
   type SendJobData,
-  type SendJobResult
+  type SendJobResult,
+  type SendErrorBody
 } from './send-queue.job.js'
 
 type Config = Pick<
@@ -77,6 +79,11 @@ const bodyOf = (data: SendJobData): string | undefined => {
   return data.options?.caption
 }
 
+const outOfMemory = (): SendErrorBody => ({
+  code: 'QUEUE_UNAVAILABLE',
+  message: 'The send queue (Redis) had no memory left, so the message was not sent'
+})
+
 const isNotReady = (error: unknown): boolean =>
   error instanceof ConflictError && error.code === 'SESSION_NOT_READY'
 
@@ -120,6 +127,14 @@ export class SendJobProcessor {
       )
     }
 
+    // Only a retry by hand (the queue dashboard) brings back a job that ended
+    if (data.mediaDiscarded) {
+      return failure({
+        code: 'INTERNAL',
+        message: 'The file of this send was dropped when it ended, so it cannot be sent again'
+      })
+    }
+
     const startedAt = Date.now()
     const waited = (): number => (data.waitedMs ?? 0) + (Date.now() - startedAt)
     // Every wait goes through here, so a shutdown always ends in a yield
@@ -139,7 +154,8 @@ export class SendJobProcessor {
       let marked = false
       try {
         await this.humanize(client, data, pause)
-        await hooks.markDispatched()
+        const unmarked = await this.whenThereIsRoom(() => hooks.markDispatched(), pause)
+        if (unmarked) return unmarked
         marked = true
         return await this.dispatch(client, data)
       } catch (error: unknown) {
@@ -147,7 +163,8 @@ export class SendJobProcessor {
         // Not the send but the queue itself failed: nothing was dispatched
         if (!marked && !(error instanceof AppError)) throw error
         if (marked ? isBeforeDispatch(error) : isSessionTrouble(error)) {
-          await hooks.clearDispatched()
+          const uncleared = await this.whenThereIsRoom(() => hooks.clearDispatched(), pause)
+          if (uncleared) return uncleared
           troubleSince ??= Date.now()
           if (this.outOfTime(troubleSince)) return failure(toErrorBody(error))
           // No hammering of a client that keeps failing
@@ -157,6 +174,27 @@ export class SendJobProcessor {
         return marked
           ? this.afterDispatch(error)
           : failure(toErrorBody(error), error instanceof WhatsAppError)
+      }
+    }
+  }
+
+  // Writes the dispatch mark, or takes it back. A Redis with no memory left refuses the write while the
+  // send has not gone out, and it was accepted: only the write is repeated (the budgets of the policy
+  // are spent and the typing was shown), for as long as a send waits for its session. Resolves with
+  // the failure when there was no room in time; any other error is thrown.
+  private async whenThereIsRoom(
+    write: () => Promise<void>,
+    pause: (ms: number) => Promise<void>
+  ): Promise<SendJobResult | undefined> {
+    const since = Date.now()
+    for (;;) {
+      try {
+        await write()
+        return undefined
+      } catch (error: unknown) {
+        if (!isRedisOutOfMemory(error)) throw error
+        if (this.outOfTime(since)) return failure(outOfMemory())
+        await pause(this.deps.config.SEND_NOT_READY_RETRY_MS)
       }
     }
   }

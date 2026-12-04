@@ -197,6 +197,8 @@ export class MessageSendService {
         { field: 'type' }
       )
     }
+    // A queue with no room refuses before the file is downloaded and holds its turn
+    if (body.type === 'media') await this.sender.ensureRoom(sessionId)
     const { content, options } = await this.contentOf(sessionId, body)
     if (toChannel) this.assertChannelOptions(options, quotedMessageId)
     // A channel has no chat state, so there is nothing to type or mark as seen first

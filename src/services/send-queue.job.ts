@@ -33,9 +33,35 @@ export interface SendJobData {
   // Set right before the call to WhatsApp. A job that is picked up again with it set may have been
   // sent already, so it ends as UNKNOWN_OUTCOME instead of going out twice.
   dispatchedAt?: number
+  // Set when the job ended and its file was dropped from Redis: it can never be sent again
+  mediaDiscarded?: true
 }
 
-export type NewSendJob = Omit<SendJobData, 'enqueuedAt' | 'waitedMs' | 'dispatchedAt'>
+export type NewSendJob = Omit<
+  SendJobData,
+  'enqueuedAt' | 'waitedMs' | 'dispatchedAt' | 'mediaDiscarded'
+>
+
+// The data of a job without the file it carries, for a job that ended: its answer is in the result,
+// and keeping the file for as long as the job is kept would fill the Redis the byte budget protects.
+// undefined: there is no file to drop.
+export function withoutMedia(data: SendJobData): SendJobData | undefined {
+  const { content } = data
+  if (content.type !== 'media' || data.mediaDiscarded) return undefined
+  return {
+    ...data,
+    content: { ...content, media: { ...content.media, data: '' } },
+    mediaDiscarded: true
+  }
+}
+
+// The bytes the data of a job takes in Redis. The file is base64, one byte a character, so it is
+// counted by its length instead of being copied into a second JSON text.
+export function jobDataBytes(data: SendJobData): number {
+  const rest = withoutMedia(data)
+  const file = data.content.type === 'media' && rest ? data.content.media.data.length : 0
+  return Buffer.byteLength(JSON.stringify(rest ?? data)) + file
+}
 
 export interface SendErrorBody {
   code: ErrorCode

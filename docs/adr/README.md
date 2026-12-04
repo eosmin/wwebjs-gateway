@@ -54,3 +54,4 @@ The other options and why each was not chosen.
 | [0022](0022-watchdog-debounces-blocking-states.md) | The watchdog needs two reads before it fails a session |
 | [0023](0023-hold-events-whose-webhooks-cannot-be-read.md) | An event whose webhooks cannot be read is held in Redis |
 | [0024](0024-hold-incoming-messages-the-policy-cannot-see.md) | An incoming message the send policy cannot see is held in Redis |
+| [0025](0025-bound-the-send-queue-in-bytes.md) | The send queue is bounded in bytes and a job that ended keeps no file |

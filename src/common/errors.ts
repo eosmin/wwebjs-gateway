@@ -120,12 +120,12 @@ export const ERROR_DEFINITIONS = {
   SEND_QUEUE_FULL: {
     status: HttpStatus.TOO_MANY_REQUESTS,
     meaning:
-      'The send queue of the session (SEND_QUEUE_MAX_PER_SESSION) or of the whole gateway (SEND_QUEUE_MAX_TOTAL) is full; nothing was queued. `details.scope` is `session` or `global`. Wait the seconds in the Retry-After header; a repeat with the same Idempotency-Key is safe.'
+      'The send queue of the session or of the whole gateway is full, in jobs (SEND_QUEUE_MAX_PER_SESSION, SEND_QUEUE_MAX_TOTAL) or in bytes (SEND_QUEUE_MAX_BYTES_PER_SESSION, SEND_QUEUE_MAX_BYTES_TOTAL); nothing was queued. `details.scope` is `session` or `global` and `details.measure` is `jobs` or `bytes`. Wait the seconds in the Retry-After header; a repeat with the same Idempotency-Key is safe.'
   },
   QUEUE_UNAVAILABLE: {
     status: HttpStatus.SERVICE_UNAVAILABLE,
     meaning:
-      'Redis, which holds the queues, cannot be reached or does not answer. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.'
+      'Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.'
   },
   PREPARATION_TIMEOUT: {
     status: HttpStatus.SERVICE_UNAVAILABLE,
