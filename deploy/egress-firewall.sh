@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Outgoing traffic of the production stack (docs/deploy-vps.md, ADR 0036). The browser of a session
+# Outgoing traffic of the production stack (docs/deploy-vps.md, ADR 0037). The browser of a session
 # reaches whatever its container can, and the SSRF guard of the gateway does not see its requests, so
 # the server filters them: from the bridge of the gateway nothing private, link-local or of a cloud
 # metadata service is forwarded, and nothing new reaches the server itself. Run as root:

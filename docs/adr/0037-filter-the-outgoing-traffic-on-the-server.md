@@ -1,4 +1,4 @@
-# ADR 0036: filter the outgoing traffic of the gateway on the server
+# ADR 0037: filter the outgoing traffic of the gateway on the server
 
 Status: Accepted (2026-12-04)
 

@@ -122,7 +122,7 @@ pull request.
 The browser of a session reaches whatever its container can, including the metadata address of a cloud
 server (`169.254.169.254`, which hands out credentials), the private networks around the server and the
 services of the server itself. Close them before real traffic
-([ADR 0036](adr/0036-filter-the-outgoing-traffic-on-the-server.md)).
+([ADR 0037](adr/0037-filter-the-outgoing-traffic-on-the-server.md)).
 
 **First, see that something is there to close.** With the stack up and no rule installed, run the probes
 below: a target that does not answer now proves nothing later.
