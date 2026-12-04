@@ -36,6 +36,12 @@ export interface StoredMessageQuery {
   limit: number
 }
 
+export interface UnemittedQuery {
+  sessionId: string
+  chatId?: string
+  limit: number
+}
+
 export interface OutgoingState {
   ack: number | null
   sentAt: Date
@@ -135,12 +141,24 @@ export class MessagesRepository {
 
   // Incoming messages that were stored but not yet published (held when the process died, or whose
   // publishing failed), in the order they were sent, to be fed again through the order buffer.
-  // `chatId` narrows it to one chat.
-  listUnemitted(sessionId: string, chatId?: string): Promise<StoredMessage[]> {
+  // `chatId` narrows it to one chat. A long outage leaves any number of them, so it is read in pages:
+  // there is no cursor, since what was published drops out of the next read.
+  listUnemitted({ sessionId, chatId, limit }: UnemittedQuery): Promise<StoredMessage[]> {
     return this.prisma.storedMessage.findMany({
       where: { sessionId, chatId, direction: 'in', emittedAt: null },
-      orderBy: [{ sentAt: 'asc' }, { receivedAt: 'asc' }]
+      orderBy: [{ sentAt: 'asc' }, { receivedAt: 'asc' }, { id: 'asc' }],
+      take: limit
     })
+  }
+
+  // The chats with something to recover, the one that has waited longest first. Ids only
+  async listUnemittedChats(sessionId: string): Promise<string[]> {
+    const groups = await this.prisma.storedMessage.groupBy({
+      by: ['chatId'],
+      where: { sessionId, direction: 'in', emittedAt: null },
+      orderBy: { _min: { sentAt: 'asc' } }
+    })
+    return groups.map(group => group.chatId)
   }
 
   // Newest first, ties by id (the order the cursor continues from)
