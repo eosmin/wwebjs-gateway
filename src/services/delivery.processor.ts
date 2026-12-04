@@ -51,6 +51,8 @@ const MIN_LOCK_MS = 30_000
 const LOCK_MARGIN_MS = 20_000
 // Short: an attempt cut here stalls and is made again (at least once), and the shutdown has 30 s in all
 const CLOSE_TIMEOUT_MS = 3000
+// So an attempt cut by more than one deploy is made again instead of ending as a dead letter
+const MAX_STALLS = 5
 const PING_EVENT = 'ping'
 // The write of an attempt is tried this many times in all, with a short, jittered pause between them
 // (up to 100 ms, then up to 200 ms; the 400 ms cap is never reached with three tries): the job
@@ -128,6 +130,7 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
     const worker = new Worker(DELIVERY_QUEUE_NAME, (job, token) => this.process(job, token), {
       connection: this.redis.client,
       concurrency: this.config.WEBHOOK_WORKER_CONCURRENCY,
+      maxStalledCount: MAX_STALLS,
       lockDuration: Math.max(MIN_LOCK_MS, this.config.WEBHOOK_TIMEOUT_MS + LOCK_MARGIN_MS)
     })
     // Backstop for what the attempt itself could not record (the database was down, the job stalled

@@ -34,16 +34,6 @@
                 }
               }
             }
-          },
-          "503": {
-            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         },
         "tags": [
@@ -87,11 +77,11 @@
             }
           },
           "503": {
-            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "description": "",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/HealthResultDto"
                 }
               }
             }
@@ -122,16 +112,6 @@
                 }
               }
             },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
             "content": {
               "application/json": {
                 "schema": {

@@ -144,7 +144,9 @@ function build(
     })
   }
   const redis = {
-    scan: jest.fn(() => Promise.resolve(['0', [`dedupe:${ID}:message:a`]])),
+    scan: jest.fn((_cursor: string, _match: string, pattern: string) =>
+      Promise.resolve(['0', pattern === `dedupe:${ID}:*` ? [`dedupe:${ID}:message:a`] : []])
+    ),
     del: jest.fn(() => Promise.resolve(2))
   }
   const metrics = new MetricsService()
@@ -1190,6 +1192,18 @@ describe('SessionManager commands', () => {
     await expect(built.manager.remove(ID)).rejects.toBeInstanceOf(NotFoundError)
   })
 
+  it('deletes the parked events of the session, which carry message content', async () => {
+    const built = build()
+    built.sessions.seed({ id: ID })
+    built.redis.scan.mockImplementation((_cursor: string, _match: string, pattern: string) =>
+      Promise.resolve(['0', pattern === `parked:${ID}:*` ? [`parked:${ID}:a`] : []])
+    )
+
+    await built.manager.remove(ID)
+
+    expect(built.redis.del).toHaveBeenCalledWith(`seq:${ID}`, `parked:${ID}:a`)
+  })
+
   it('scans every page of the dedupe keys', async () => {
     const built = build()
     built.sessions.seed({ id: ID })
@@ -1197,7 +1211,8 @@ describe('SessionManager commands', () => {
       .mockResolvedValueOnce(['7', ['dedupe:support-line:a']])
       .mockResolvedValueOnce(['0', ['dedupe:support-line:b']])
     await built.manager.remove(ID)
-    expect(built.redis.scan).toHaveBeenCalledTimes(2)
+    // Two pages of dedupe keys and one of parked events
+    expect(built.redis.scan).toHaveBeenCalledTimes(3)
     expect(built.redis.del).toHaveBeenCalledWith(
       `seq:${ID}`,
       'dedupe:support-line:a',

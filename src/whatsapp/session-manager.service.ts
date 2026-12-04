@@ -1141,16 +1141,19 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
     try {
       const client = this.redis.client
       const keys = [`seq:${id}`]
-      let cursor = '0'
-      do {
-        const [next, found] = await withTimeout(
-          client.scan(cursor, 'MATCH', `dedupe:${id}:*`, 'COUNT', SCAN_COUNT),
-          REDIS_TIMEOUT_MS,
-          'redis scan'
-        )
-        cursor = next
-        keys.push(...found)
-      } while (cursor !== '0')
+      // The dedupe keys, and the parked events, which hold message content
+      for (const pattern of [`dedupe:${id}:*`, `parked:${id}:*`]) {
+        let cursor = '0'
+        do {
+          const [next, found] = await withTimeout(
+            client.scan(cursor, 'MATCH', pattern, 'COUNT', SCAN_COUNT),
+            REDIS_TIMEOUT_MS,
+            'redis scan'
+          )
+          cursor = next
+          keys.push(...found)
+        } while (cursor !== '0')
+      }
       await withTimeout(client.del(...keys), REDIS_TIMEOUT_MS, 'redis del')
     } catch (error: unknown) {
       this.logger.warn(`[${id}] Deleting the Redis keys failed (${errorKind(error)})`)

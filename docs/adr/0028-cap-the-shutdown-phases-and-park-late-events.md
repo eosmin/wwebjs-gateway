@@ -23,8 +23,11 @@ it (reaction, edit, revoke, ack), which are not stored, went out at once, before
    for a job in hand, and the sessions get 4 s in all to come down. A phase that fails or runs out is
    logged, the next one still runs, and the exit code is 1.
 3. **Late events are parked in Redis** (`parked:<session>:<message id>`, seven days) and published right
-   after their message by the replay of the next `ready`. A message that could not be stored is published
-   even after the flush, because no later run could.
+   after their message, in the order and under the names they arrived with, by the replay of the next
+   `ready`. A message whose list cannot be read waits for the next replay of its chat. A message that
+   could not be stored, and one of our own, is published even after the flush, because no later run
+   could. A pipeline opened after the flush (a reconnect during the send drain) keeps its incoming
+   messages back too.
 
 4. **Puppeteer handles no stop signal** (`handleSIGINT`, `handleSIGTERM`, `handleSIGHUP` off). Its
    defaults closed the browser on `SIGTERM` and `SIGHUP`, under the sends in flight, and called
@@ -45,7 +48,9 @@ it (reaction, edit, revoke, ack), which are not stored, went out at once, before
 ## Consequences
 
 - A delivery attempt or a retention run that takes more than 3 s at shutdown is cut and made again by the
-  next run (at least once, as before).
+  next run (at least once, as before). The delivery worker allows five stalls, so deploys in a row do not
+  turn a slow attempt into a dead letter.
+- Deleting a session deletes its parked lists with its other Redis keys.
 - A request refused with `SHUTTING_DOWN` did nothing; the sender of an inbound hook has to retry it.
 - The parked lists hold message content, also with `STORE_MESSAGE_BODIES=false`, until they are published
   or expire.

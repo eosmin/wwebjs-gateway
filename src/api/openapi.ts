@@ -7,6 +7,7 @@ import { cleanupOpenApiDoc } from 'nestjs-zod'
 import { IS_PUBLIC_KEY } from '../common/decorators/auth.decorators.js'
 import { ERROR_DEFINITIONS, ErrorCode } from '../common/errors.js'
 import type { AppConfig } from '../config/env.schema.js'
+import { PROBE_ROUTES } from '../infra/http/http-setup.js'
 
 import { OperationRegistryService, type RegisteredOperation } from './operation-registry.service.js'
 
@@ -208,13 +209,18 @@ export function buildOpenApiDocument(
     ...document.components.schemas,
     [ERROR_SCHEMA]: ERROR_BODY_SCHEMA
   }
-  for (const pathItem of Object.values(document.paths)) {
+  for (const [path, pathItem] of Object.entries(document.paths)) {
     for (const method of HTTP_METHODS) {
       const operation = pathItem[method]
       const registered = operation?.operationId ? operations.get(operation.operationId) : undefined
       if (operation && registered) enrich(operation, registered, method)
-      // a route outside the registry (health, metrics) is behind the same global limit
-      else if (operation) Object.assign(operation.responses, errorResponses(EVERY_OPERATION_ERRORS))
+      // a route outside the registry (health, metrics) is behind the same global limit; the probes
+      // are not refused while the gateway stops, and /ready has a 503 of its own
+      else if (operation)
+        Object.assign(
+          operation.responses,
+          errorResponses(PROBE_ROUTES.has(path) ? [ErrorCode.RATE_LIMITED] : EVERY_OPERATION_ERRORS)
+        )
       // An empty list overrides the document-wide key requirement: no credential is asked for
       if (operation?.operationId && publicOperationIds.has(operation.operationId)) {
         operation.security = []

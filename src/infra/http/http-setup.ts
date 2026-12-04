@@ -37,7 +37,7 @@ export async function setupHttp(
 }
 
 // What the supervisor and the monitoring read while the gateway drains
-const PROBE_ROUTES: ReadonlySet<string> = new Set(['/health', '/ready', '/metrics'])
+export const PROBE_ROUTES: ReadonlySet<string> = new Set(['/health', '/ready', '/metrics'])
 // About what a restart takes
 export const SHUTDOWN_RETRY_AFTER_S = 5
 
