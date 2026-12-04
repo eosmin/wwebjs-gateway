@@ -361,7 +361,7 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
         throw error
       }
       this.statuses.delete(id)
-      if (this.builds.delete(id)) this.refreshBuildGauge()
+      this.forgetPage(id)
       this.refreshGauge()
       this.saved(id)
       await this.discardAfterDelete(id, 1)
@@ -1032,6 +1032,8 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
     await this.transition(id, 'ready', patch)
     await this.recordBuild(id, runtime, client)
     await this.applySettings(id, client, parseSettings(row?.settings))
+    // Last: a page slow to answer must not hold back the settings of the account
+    await this.checkCallHook(id, client)
   }
 
   // A failing call is logged and skipped: the session is usable without it
@@ -1242,7 +1244,7 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
 
   private setKnownStatus(id: string, status: SessionStatus): void {
     this.statuses.set(id, status)
-    if (status !== 'ready' && this.builds.delete(id)) this.refreshBuildGauge()
+    if (status !== 'ready') this.forgetPage(id)
     this.refreshGauge()
   }
 
@@ -1281,6 +1283,40 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
     } catch (error: unknown) {
       this.logger.warn(`[${id}] Reading the WhatsApp Web build failed (${errorKind(error)})`)
     }
+  }
+
+  // The ready sessions whose page has no hook for incoming calls
+  private readonly hookless = new Set<string>()
+
+  // The patch of whatsapp-web.js installs nothing, and says nothing, on a build that lost the methods
+  // it wraps: incoming calls would just stop. The session stays up, everything else works. A page that
+  // cannot be asked is not counted as one without the hook.
+  private async checkCallHook(id: string, client: WhatsAppClientPort): Promise<void> {
+    try {
+      const installed = await withTimeout(client.hasCallHook(), CALL_TIMEOUT_MS, 'hasCallHook')
+      if (installed) this.hookless.delete(id)
+      else {
+        this.hookless.add(id)
+        this.logger.warn(
+          `[${id}] Incoming calls will not be reported: this WhatsApp Web build has no call hook (the patch of whatsapp-web.js found nothing to wrap)`
+        )
+      }
+      this.refreshCallHookGauge()
+    } catch (error: unknown) {
+      // Nothing is known of this page: a verdict of an earlier one does not stand for it
+      if (this.hookless.delete(id)) this.refreshCallHookGauge()
+      this.logger.warn(`[${id}] Looking for the call hook failed (${errorKind(error)})`)
+    }
+  }
+
+  // What was read from the page of a session that was ready
+  private forgetPage(id: string): void {
+    if (this.builds.delete(id)) this.refreshBuildGauge()
+    if (this.hookless.delete(id)) this.refreshCallHookGauge()
+  }
+
+  private refreshCallHookGauge(): void {
+    this.metrics.metrics.waCallHookMissing.set(this.hookless.size)
   }
 
   private refreshBuildGauge(): void {

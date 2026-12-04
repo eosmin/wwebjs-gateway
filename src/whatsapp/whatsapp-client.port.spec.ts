@@ -215,6 +215,7 @@ type GatewayOnlyMethod = Extract<
   | 'onCall'
   | 'discardAuth'
   | 'lastLogoutReason'
+  | 'hasCallHook'
 >
 
 // Fails to compile when the port has a method that nothing in the inventory maps to

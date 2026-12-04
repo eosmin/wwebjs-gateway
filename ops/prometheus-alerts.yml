@@ -91,6 +91,22 @@ groups:
             GET /v1/system/info and look at wwebVersion; read the "Reading the WhatsApp Web build failed"
             warning; run the signature sweep (docs/operations.md) before more sends.
 
+      - alert: GatewayWhatsAppCallHookMissing
+        expr: gw_wa_call_hook_missing > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Incoming calls are not reported
+          description: >-
+            gw_wa_call_hook_missing counts the ready sessions where the patch of whatsapp-web.js found
+            neither of the two functions of the page it wraps to report calls. Those sessions publish no
+            `call` event and cannot reject a call; everything else works.
+          action: >-
+            Read the "Incoming calls will not be reported" warning for the session and its build
+            (GET /v1/system/info). Follow "What to do when WhatsApp Web changes" (docs/operations.md):
+            repair the patch (new pull request) or move WWEB_VERSION to the last verified build.
+
       - alert: GatewayWhatsAppWebDrift
         # `increase` has no earlier sample for a series that appears already at 1 (the first failure of a
         # target, or after a restart): the second part catches a series that was not there an hour ago
