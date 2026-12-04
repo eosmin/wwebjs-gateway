@@ -11,6 +11,7 @@ import { RedisService } from '../../src/infra/redis/redis.service.js'
 import type { MessageDto } from '../../src/types/dto.js'
 import type { EventEnvelope } from '../../src/types/events.js'
 import { EventBusService } from '../../src/whatsapp/event-bus.service.js'
+import { RedisParkedFollowers } from '../../src/whatsapp/event-pipeline.parked.js'
 import { EventSequencer } from '../../src/whatsapp/event-pipeline.sequencer.js'
 import { EventPipelineService } from '../../src/whatsapp/event-pipeline.service.js'
 import {
@@ -132,6 +133,7 @@ describe('event pipeline (integration)', () => {
         messages,
         sequencer,
         noteIncoming: () => undefined,
+        parked: new RedisParkedFollowers(() => redis.client, 1000),
         claim: async key => (await redis.client.set(key, '1', 'EX', 600, 'NX')) === 'OK',
         unclaim: async key => {
           await redis.client.del(key)

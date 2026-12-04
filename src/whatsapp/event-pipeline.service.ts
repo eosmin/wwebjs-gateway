@@ -12,6 +12,7 @@ import type { WaEventName, WaEventPayloadMap } from '../types/events.js'
 
 import { EventBusService } from './event-bus.service.js'
 import { ActivityRecorder } from './event-pipeline.activity.js'
+import { RedisParkedFollowers, type ParkedFollowers } from './event-pipeline.parked.js'
 import { SeqAllocator } from './event-pipeline.seq-allocator.js'
 import { EventSequencer } from './event-pipeline.sequencer.js'
 import { SessionEventPipeline } from './event-pipeline.session.js'
@@ -59,6 +60,7 @@ export class EventPipelineService implements OnApplicationShutdown {
   private readonly sequencer: EventSequencer
   private readonly seqAllocator: SeqAllocator
   private readonly activity: ActivityRecorder
+  private readonly parked: ParkedFollowers
   private incomingPolicy: IncomingPolicyHook | undefined
 
   constructor(
@@ -79,6 +81,10 @@ export class EventPipelineService implements OnApplicationShutdown {
     this.activity = new ActivityRecorder({
       save: (sessionId, at) => this.saveActivity(sessionId, at)
     })
+    this.parked = new RedisParkedFollowers(() => {
+      this.requireRedis()
+      return this.redis.client
+    }, DEDUPE_TIMEOUT_MS)
     this.sequencer = new EventSequencer({
       nextSeq: sessionId => this.seqAllocator.next(sessionId),
       publish: envelope => bus.publish(envelope)
@@ -141,6 +147,7 @@ export class EventPipelineService implements OnApplicationShutdown {
         handleIncoming: (chatId, text) => this.policy().handle(sessionId, chatId, text),
         holdIncoming: (chatId, text) => this.policy().hold(sessionId, chatId, text),
         settleHeld: () => this.policy().settle(sessionId),
+        parked: this.parked,
         metrics: this.metrics.metrics
       }
     )

@@ -8,6 +8,7 @@ import type { MessageDto } from '../types/dto.js'
 import type { WaEventName } from '../types/events.js'
 
 import { dedupeSuffix, followedMessageId } from './event-pipeline.keys.js'
+import type { ParkedFollowers } from './event-pipeline.parked.js'
 import type { Emit, EventSequencer } from './event-pipeline.sequencer.js'
 import { toMessageDto, toNewStoredMessage } from './event-pipeline.storage.js'
 import {
@@ -69,6 +70,8 @@ export interface SessionPipelineDeps {
   holdIncoming?(chatId: string, text: string): Promise<void>
   // Makes the policy see what is held, by this process or an earlier one
   settleHeld?(): Promise<void>
+  // The events about a message the shutdown kept back, for the run that publishes the message
+  parked: ParkedFollowers
   metrics: Metrics
 }
 
@@ -129,6 +132,14 @@ export class SessionEventPipeline {
   private stopListeningSkipped: (() => void) | undefined
   private closed = false
   private halted = false
+  // Incoming messages kept back since `halt`: an event about one of them must not go out before it
+  private readonly keptBack = new Set<string>()
+  // Followers that reached a message while its release was running when `halt` came
+  private readonly lateFollowers = new Map<string, ClientEvent[]>()
+  // The writes of parked followers, one at a time so they keep their order; `close` waits for them
+  private parking: Promise<void> = Promise.resolve()
+  // Messages whose parked followers were read back and are removed once the message is out
+  private readonly restored = new Set<string>()
 
   constructor(
     private readonly options: SessionPipelineOptions,
@@ -167,10 +178,17 @@ export class SessionEventPipeline {
   }
 
   // The shutdown is about to stop the consumers: from here on an incoming message is stored and not
-  // published, so it keeps `emittedAt` null and the next `ready` feeds it back
+  // published, so it keeps `emittedAt` null and the next `ready` feeds it back. The events about it
+  // are not stored, so they are parked until then.
   halt(): void {
     this.halted = true
-    this.buffer?.close()
+    for (const { messageId, handed, followers } of this.buffer?.close() ?? []) {
+      // The release in progress keeps these back with the message, behind what it was given
+      if (handed) this.lateFollowers.set(messageId, followers)
+      else this.keepBack(messageId, followers)
+    }
+    for (const [messageId, followers] of this.orphans) this.keepBack(messageId, followers)
+    this.orphans.clear()
     for (const timer of this.replays.values()) clearTimeout(timer)
     this.replays.clear()
   }
@@ -190,6 +208,7 @@ export class SessionEventPipeline {
     this.replays.clear()
     this.orphans.clear()
     await Promise.allSettled([this.intake, ...this.publishing])
+    await this.parking
   }
 
   // Messages the reconciliation found that no event delivered. They take the same path as a live
@@ -239,7 +258,8 @@ export class SessionEventPipeline {
           ])
         }
       }
-      this.route(event)
+      // A message that was not stored goes out even after `halt`: no later run could publish it
+      if (!this.halted || !this.holdForNextRun(event, stored !== false)) this.route(event)
       if (event.event === 'ready') await this.recover()
     } catch (error) {
       this.fail('event', error)
@@ -366,14 +386,57 @@ export class SessionEventPipeline {
     this.publishNow(event)
   }
 
-  private publishNow(event: ClientEvent): void {
-    if (this.halted && isMessageEvent(event) && !event.data.fromMe) return
+  // After `halt`: true when the event waits for the next run, which is the case of a stored incoming
+  // message and of every event about a message that is waiting
+  private holdForNextRun(event: ClientEvent, stored: boolean): boolean {
+    if (isMessageEvent(event)) {
+      const { id, fromMe } = event.data
+      if (fromMe || !stored) return false
+      // The row replays as `message`; its twin comes back from the parked events
+      this.keepBack(id, event.event === 'message_create' ? [event] : [])
+      return true
+    }
+    const target = followedMessageId(event)
+    if (target === undefined || !this.keptBack.has(target)) return false
+    this.keepBack(target, [event])
+    return true
+  }
+
+  private keepBack(messageId: string, followers: ClientEvent[]): void {
+    this.keptBack.add(messageId)
+    for (const follower of followers) {
+      this.parking = this.parking.then(async () => {
+        try {
+          await this.deps.parked.add(this.options.sessionId, messageId, follower)
+        } catch (error) {
+          this.fail('store', error)
+        }
+      })
+    }
+  }
+
+  // The messages of a release that `halt` cut, or came before: kept back with their events
+  private keepBackItems(items: ReleasedBatch<ClientEvent>['items']): void {
+    for (const { message, followers } of items) {
+      if (message.fromMe) continue
+      this.keepBack(message.id, [
+        ...(this.orphans.get(message.id) ?? []),
+        ...followers,
+        ...(this.lateFollowers.get(message.id) ?? [])
+      ])
+      this.orphans.delete(message.id)
+    }
+  }
+
+  // `followers` go out right behind the message, in the same turn of the sequencer
+  private publishNow(event: ClientEvent, followers: ClientEvent[] = []): void {
     const messageId = isMessageEvent(event) ? event.data.id : undefined
     if (messageId !== undefined) this.inFlight.add(messageId)
     const flow = this.deps.sequencer
       .run(this.options.sessionId, async emit => {
         if (this.closed) return false
         await emitClientEvent(emit, event)
+        await this.emitFollowers(emit, followers)
         return true
       })
       .then(async published => {
@@ -410,11 +473,15 @@ export class SessionEventPipeline {
     const published: MessageDto[] = []
     let failed = false
     await this.deps.sequencer.run(this.options.sessionId, async emit => {
-      if (this.closed || this.halted) return
+      if (this.closed) return
       try {
-        for (const { message, followers } of batch.items) {
+        for (const [index, { message, followers }] of batch.items.entries()) {
           // A pipeline that closed halfway leaves the rest stored, for the next start
-          if (this.closed || this.halted) return
+          if (this.closed) return
+          if (this.halted) {
+            this.keepBackItems(batch.items.slice(index))
+            return
+          }
           await emit(this.heldAs.get(message.id) ?? 'message', message)
           published.push(message)
           this.countHeld(message)
@@ -426,7 +493,7 @@ export class SessionEventPipeline {
         this.fail('publish', error)
         return
       }
-      if (!this.options.batchEnabled) return
+      if (!this.options.batchEnabled || this.halted) return
       const summary = this.summaryOf(batch)
       if (!summary) return
       try {
@@ -526,7 +593,38 @@ export class SessionEventPipeline {
       await this.deps.messages.markEmitted(this.options.sessionId, ids, new Date())
     } catch (error) {
       this.fail('store', error)
+      return
     }
+    await this.removeParked(ids.filter(id => this.restored.delete(id)))
+  }
+
+  private async removeParked(ids: string[]): Promise<void> {
+    if (ids.length === 0) return
+    try {
+      await this.deps.parked.remove(this.options.sessionId, ids)
+    } catch (error) {
+      // They expire by themselves, and a published message is never fed again
+      this.fail('store', error)
+    }
+  }
+
+  // The events the shutdown of an earlier run parked behind these messages. One list that cannot be
+  // read does not keep its message back.
+  private async readParked(rows: StoredMessage[]): Promise<Map<string, ClientEvent[]>> {
+    const found = new Map<string, ClientEvent[]>()
+    await Promise.all(
+      rows.map(async ({ id }) => {
+        // Already behind its message in this run
+        if (this.restored.has(id)) return
+        try {
+          const events = await this.deps.parked.list(this.options.sessionId, id)
+          if (events.length > 0) found.set(id, events)
+        } catch (error) {
+          this.fail('replay', error)
+        }
+      })
+    )
+    return found
   }
 
   // Feeds the stored, unpublished messages of the session back through the order buffer. It runs on
@@ -534,7 +632,7 @@ export class SessionEventPipeline {
   private async recover(): Promise<void> {
     await this.retryPolicy()
     try {
-      this.feed(await this.listUnemitted())
+      await this.feed(await this.listUnemitted())
     } catch (error) {
       this.fail('replay', error)
     }
@@ -688,7 +786,7 @@ export class SessionEventPipeline {
         this.carried.delete(chatId)
         this.replayFailures.delete(chatId)
       }
-      this.feed(rows)
+      await this.feed(rows)
     } catch (error) {
       this.fail('replay', error)
       this.scheduleReplay(chatId)
@@ -697,7 +795,10 @@ export class SessionEventPipeline {
 
   // Rows come oldest first. The buffer sorts a chat on its own flush; without a buffer they go out
   // in this order.
-  private feed(rows: StoredMessage[]): void {
+  private async feed(rows: StoredMessage[]): Promise<void> {
+    // Read first: the messages then enter the order buffer together
+    const parked = await this.readParked(rows)
+    if (this.closed) return
     const unreadable: string[] = []
     for (const row of rows) {
       // Already on its way out: publishing it again would repeat it
@@ -708,7 +809,7 @@ export class SessionEventPipeline {
         unreadable.push(row.id)
         continue
       }
-      this.hold(message, 'burst')
+      this.hold(message, 'burst', parked.get(row.id))
     }
     // It can never be published: leaving it unpublished would list and count it on every replay
     void this.markEmitted(unreadable)
@@ -716,12 +817,20 @@ export class SessionEventPipeline {
 
   // Into the order buffer even when the message is not late: it was stored first, so it must be
   // sorted with the others of its chat. Without a buffer it goes out as it comes.
-  private hold(message: MessageDto, reason: BatchReason): void {
-    if (!this.buffer) {
-      this.publishNow({ event: 'message', data: message })
-    } else if (this.buffer.offer(message, reason, true) && !this.heldAs.has(message.id)) {
-      this.heldAs.set(message.id, 'message')
+  private hold(message: MessageDto, reason: BatchReason, followers: ClientEvent[] = []): void {
+    // After `halt` the row and its parked events stay for the next run
+    if (this.halted) {
+      this.keepBack(message.id, [])
+      return
     }
+    if (followers.length > 0) this.restored.add(message.id)
+    if (!this.buffer) {
+      this.publishNow({ event: 'message', data: message }, followers)
+      return
+    }
+    if (!this.buffer.offer(message, reason, true)) return
+    if (!this.heldAs.has(message.id)) this.heldAs.set(message.id, 'message')
+    for (const follower of followers) this.buffer.holdBehind(message.id, follower)
   }
 
   // Identifiers and the error class only: an error message can echo message content. A stage that

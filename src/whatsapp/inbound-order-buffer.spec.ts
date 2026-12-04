@@ -663,6 +663,30 @@ describe('InboundOrderBuffer', () => {
   })
 
   describe('close', () => {
+    it('returns what it held, with the followers that no release was given', () => {
+      const built = build()
+      built.buffer.offer(incoming('a', 30))
+      built.buffer.holdBehind('a', 'ack-a')
+
+      expect(built.buffer.close()).toEqual([
+        { messageId: 'a', handed: false, followers: ['ack-a'] }
+      ])
+    })
+
+    it('returns of a message being released only the followers that arrived since', async () => {
+      const built = build()
+      const finish = holdNextRelease(built)
+      built.buffer.offer(incoming('a', 30))
+      built.buffer.holdBehind('a', 'ack-a')
+      await jest.advanceTimersByTimeAsync(1500)
+      built.buffer.holdBehind('a', 'edit-a')
+
+      expect(built.buffer.close()).toEqual([
+        { messageId: 'a', handed: true, followers: ['edit-a'] }
+      ])
+      finish()
+    })
+
     it('drops what is held without releasing it', async () => {
       const { buffer, released } = build()
       buffer.offer(incoming('a', 10))
