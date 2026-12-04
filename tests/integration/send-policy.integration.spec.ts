@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import type { TestingModule } from '@nestjs/testing'
 
@@ -7,9 +10,11 @@ import { MessagesRepository } from '../../src/database/repositories/messages.rep
 import { SessionsRepository } from '../../src/database/repositories/sessions.repository.js'
 import { SuppressionsRepository } from '../../src/database/repositories/suppressions.repository.js'
 import { RedisService } from '../../src/infra/redis/redis.service.js'
+import { FileHeldOptOutJournal } from '../../src/services/held-opt-out.journal.js'
 import { SendPolicyService } from '../../src/services/send-policy.service.js'
 import { emptyPolicyState } from '../../src/services/send-policy.state.js'
 import {
+  type PolicyStateStore,
   RedisPolicyStateStore,
   UnreadablePolicyState
 } from '../../src/services/send-policy.store.js'
@@ -27,6 +32,8 @@ describe('send policy (integration)', () => {
   let store: RedisPolicyStateStore
   const runId = randomUUID().slice(0, 8)
   const sessionIds: string[] = []
+  const journalPath = mkdtempSync(join(tmpdir(), 'held-journal-'))
+  afterAll(() => rmSync(journalPath, { recursive: true, force: true }))
 
   const redisUrl = REAL_ENV.REDIS_URL
   if (redisUrl === undefined) throw new Error('REDIS_URL is required by the integration suites')
@@ -40,8 +47,18 @@ describe('send policy (integration)', () => {
     })
 
   // A new service over the same Redis and Postgres: what a restarted process has
-  const build = (env: Record<string, string> = {}): SendPolicyService =>
-    new SendPolicyService(policyConfig(env), messages, suppressions, sessions, store)
+  const build = (
+    env: Record<string, string> = {},
+    states: PolicyStateStore = store
+  ): SendPolicyService =>
+    new SendPolicyService(
+      policyConfig(env),
+      messages,
+      suppressions,
+      sessions,
+      states,
+      new FileHeldOptOutJournal(policyConfig({ ...env, WWEBJS_DATA_PATH: journalPath }))
+    )
 
   const newSession = async (name: string): Promise<string> => {
     const id = `pol-${name}-${runId}`
@@ -108,15 +125,30 @@ describe('send policy (integration)', () => {
     it('holds opt-outs without expiry, up to the limit, until they are released', async () => {
       const sessionId = await newSession('held')
 
-      expect(await store.holdOptOut(sessionId, 'one', 2)).toBe(true)
-      expect(await store.holdOptOut(sessionId, 'two', 2)).toBe(true)
-      expect(await store.holdOptOut(sessionId, 'two', 2)).toBe(true)
-      expect(await store.holdOptOut(sessionId, 'three', 2)).toBe(false)
+      expect(await store.holdOptOut(sessionId, 'one', 2)).toBe('added')
+      expect(await store.holdOptOut(sessionId, 'two', 2)).toBe('added')
+      expect(await store.holdOptOut(sessionId, 'two', 2)).toBe('present')
+      expect(await store.holdOptOut(sessionId, 'three', 2)).toBe('full')
       expect(await redis.client.ttl(`policy:held-optouts:${sessionId}`)).toBe(-1)
       await store.releaseOptOuts(sessionId, ['one'])
       expect(await store.listHeldOptOuts(sessionId)).toEqual(['two'])
       await store.delete(sessionId)
 
+      expect(await store.listHeldOptOuts(sessionId)).toEqual([])
+    })
+
+    // Redis and Postgres both away and the process gone: only the file is left
+    it('keeps for the next process an opt-out held while Redis was not connected', async () => {
+      const sessionId = await newSession('journal')
+      await sessions.update(sessionId, { settings: { sendPolicy: { optOutKeywords: ['stop'] } } })
+      const away = new RedisPolicyStateStore({
+        client: { status: 'reconnecting' }
+      } as unknown as RedisService)
+
+      await build({}, away).holdIncoming(sessionId, 'chat@c.us', 'STOP')
+      await build().settleHeld(sessionId)
+
+      expect(await suppressions.isSuppressed(sessionId, 'chat@c.us')).toBe(true)
       expect(await store.listHeldOptOuts(sessionId)).toEqual([])
     })
 

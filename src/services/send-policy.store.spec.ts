@@ -14,4 +14,26 @@ describe('RedisPolicyStateStore', () => {
     await expect(store.holdOptOut('s1', 'member', 10)).rejects.toThrow('not connected')
     expect(evaluate).not.toHaveBeenCalled()
   })
+
+  it('refuses at once to release a held message while Redis is not connected', async () => {
+    const srem = jest.fn()
+    const store = new RedisPolicyStateStore({
+      client: { status: 'reconnecting', srem }
+    } as unknown as RedisService)
+
+    await expect(store.releaseOptOuts('s1', ['member'])).rejects.toThrow('not connected')
+    expect(srem).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [2, 'added'],
+    [1, 'present'],
+    [0, 'full']
+  ])('reads the answer %i of the script as %s', async (answer, result) => {
+    const store = new RedisPolicyStateStore({
+      client: { status: 'ready', eval: jest.fn(() => Promise.resolve(answer)) }
+    } as unknown as RedisService)
+
+    await expect(store.holdOptOut('s1', 'member', 10)).resolves.toBe(result)
+  })
 })

@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common'
 
 import { TEST_ENV } from '../../tests/helpers/env.js'
+import { FakeHeldOptOutJournal } from '../../tests/helpers/fake-held-opt-out-journal.js'
 import { FakePolicyStateStore } from '../../tests/helpers/fake-policy-state-store.js'
 import { FakeWhatsAppClient } from '../../tests/helpers/fake-whatsapp-client.js'
 import { parseEnv } from '../config/env.schema.js'
@@ -104,6 +105,7 @@ function setup(env: Record<string, string> = {}) {
     })
   }
   const store = new FakePolicyStateStore()
+  const journal = new FakeHeldOptOutJournal()
   const config = parseEnv({ ...TEST_ENV, ...env })
   const build = (): SendPolicyService =>
     new SendPolicyService(
@@ -111,9 +113,10 @@ function setup(env: Record<string, string> = {}) {
       messages as unknown as MessagesRepository,
       suppressions as unknown as SuppressionsRepository,
       sessions as unknown as SessionsRepository,
-      store
+      store,
+      journal
     )
-  return { policy: build(), build, world, suppressions, sessions, store }
+  return { policy: build(), build, world, suppressions, sessions, store, journal }
 }
 
 const intent = (over: Partial<SendIntent> = {}): SendIntent => ({
@@ -1375,6 +1378,110 @@ describe('SendPolicyService', () => {
       expect(await policy.admit(intent())).toEqual(reject('RECIPIENT_SUPPRESSED', 'suppressed'))
     })
 
+    it('keeps it for a new process when Redis was down as well', async () => {
+      const { policy, build, world, store } = outage()
+      store.failing = true
+      await policy.holdIncoming('s1', 'a@c.us', 'stop')
+      store.failing = false
+      world.databaseDown = false
+
+      expect(await build().admit(intent())).toEqual(reject('RECIPIENT_SUPPRESSED', 'suppressed'))
+    })
+
+    it('keeps a shared entry until every message gave it back', async () => {
+      const { policy, store } = outage()
+
+      const first = await policy.holdIncoming('s1', 'a@c.us', 'stop')
+      const second = await policy.holdIncoming('s1', 'a@c.us', 'STOP')
+      await first?.(true)
+      expect(await store.listHeldOptOuts('s1')).toHaveLength(1)
+      await second?.(true)
+
+      expect(await store.listHeldOptOuts('s1')).toEqual([])
+    })
+
+    // The release of the first lands while Redis has not answered the second
+    it('keeps a shared entry for a message whose hold is still on its way', async () => {
+      const { policy, store } = outage()
+      const first = await policy.holdIncoming('s1', 'a@c.us', 'stop')
+      const second = policy.holdIncoming('s1', 'a@c.us', 'stop')
+
+      await first?.(true)
+      await second
+
+      expect(await store.listHeldOptOuts('s1')).toHaveLength(1)
+    })
+
+    // The first was not stored: the one that was must not take the entry with it
+    it('keeps a shared entry that one of its messages could not give up', async () => {
+      const { policy, store } = outage()
+      const first = await policy.holdIncoming('s1', 'a@c.us', 'stop')
+      const second = await policy.holdIncoming('s1', 'a@c.us', 'stop')
+
+      await first?.(false)
+      await second?.(true)
+      const third = await policy.holdIncoming('s1', 'a@c.us', 'stop')
+
+      expect(third).toBeUndefined()
+      expect(await store.listHeldOptOuts('s1')).toHaveLength(1)
+    })
+
+    // The disk is slow to give its copy up, and a message of the same text arrives meanwhile
+    it('does not take from a new message the entry it is removing from both places', async () => {
+      const { policy, store, journal } = outage()
+      store.failing = true
+      const onDisk = await policy.holdIncoming('s1', 'a@c.us', 'stop')
+      store.failing = false
+      const inRedis = await policy.holdIncoming('s1', 'a@c.us', 'stop')
+      await onDisk?.(true)
+      const finish = journal.releaseNextRemove()
+
+      const removing = inRedis?.(true)
+      await jest.advanceTimersByTimeAsync(0)
+      await policy.holdIncoming('s1', 'a@c.us', 'stop')
+      finish()
+      await removing
+
+      const held = [...(await store.listHeldOptOuts('s1')), ...(await journal.list('s1'))]
+      expect(held).toHaveLength(1)
+    })
+
+    // The entry of the disk, which an unstored message counts on, joins the one of a live message
+    it('keeps the entry that a move from the disk made the only one', async () => {
+      const { policy, store } = outage()
+      store.failing = true
+      const unstored = await policy.holdIncoming('s1', 'a@c.us', 'stop')
+      await unstored?.(false)
+      store.failing = false
+      const later = await policy.holdIncoming('s1', 'a@c.us', 'stop')
+
+      await expect(policy.settleHeld('s1')).rejects.toThrow()
+      await later?.(true)
+
+      expect(await store.listHeldOptOuts('s1')).toHaveLength(1)
+    })
+
+    // Its message may be the one that process died with
+    it('gives no release for an entry an earlier process left', async () => {
+      const { policy, build } = outage()
+      await policy.holdIncoming('s1', 'a@c.us', 'stop')
+
+      await expect(build().holdIncoming('s1', 'a@c.us', 'stop')).resolves.toBeUndefined()
+    })
+
+    it('releases an entry the journal took', async () => {
+      const { policy, build, world, store, suppressions } = outage()
+      store.failing = true
+      const release = await policy.holdIncoming('s1', 'a@c.us', 'stop')
+      await release?.(true)
+      store.failing = false
+      world.databaseDown = false
+
+      await build().settleHeld('s1')
+
+      expect(suppressions.add).not.toHaveBeenCalled()
+    })
+
     it('does not allow a send while the held messages cannot be read', async () => {
       const { policy, store } = setup()
       await policy.admit(intent())
@@ -1428,6 +1535,19 @@ describe('SendPolicyService', () => {
 
       await expect(policy.settleHeld('s1')).rejects.toThrow()
       expect(await store.listHeldOptOuts('s1')).toHaveLength(1)
+    })
+
+    it('forgets the journal of a deleted session while Redis does not answer', async () => {
+      const { policy, build, world, store, suppressions } = outage()
+      store.failing = true
+      await policy.holdIncoming('s1', 'a@c.us', 'stop')
+
+      await expect(policy.forget('s1')).rejects.toThrow()
+      store.failing = false
+      world.databaseDown = false
+      await build().settleHeld('s1')
+
+      expect(suppressions.add).not.toHaveBeenCalled()
     })
 
     it('forgets what it holds with the session', async () => {
