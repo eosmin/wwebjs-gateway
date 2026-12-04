@@ -39,7 +39,7 @@ export interface OrderBufferPorts<F> {
 // What `close` drops: the events about a held message that no release was given. `handed` says the
 // message itself already went to a release.
 export interface DroppedEntry<F> {
-  messageId: string
+  message: MessageDto
   handed: boolean
   followers: F[]
 }
@@ -176,8 +176,8 @@ export class InboundOrderBuffer<F> {
     for (const state of this.chats.values()) {
       if (state.open) this.clearTimers(state.open)
     }
-    const dropped = [...this.held].map(([messageId, entry]) => ({
-      messageId,
+    const dropped = [...this.held.values()].map(entry => ({
+      message: entry.message,
       handed: entry.handed !== undefined,
       followers: entry.followers.slice(entry.handed ?? 0)
     }))

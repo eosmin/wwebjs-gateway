@@ -17,7 +17,8 @@ import {
   type BatchReason,
   type MessageBatch,
   type OrderBufferOptions,
-  type ReleasedBatch
+  type ReleasedBatch,
+  type ReleasedItem
 } from './inbound-order-buffer.js'
 import type { ClientEvent, WhatsAppClientPort } from './whatsapp-client.port.js'
 
@@ -25,7 +26,9 @@ export type PipelineStage = 'dedupe' | 'store' | 'publish' | 'replay' | 'event' 
 
 export interface PipelineMessages {
   // The row as stored: a repeat of a message comes back with the policy mark it already has
-  upsert(message: NewStoredMessage): Promise<{ policyHandledAt?: Date | null }>
+  upsert(
+    message: NewStoredMessage
+  ): Promise<{ policyHandledAt?: Date | null; emittedAt?: Date | null }>
   claimEvent(sessionId: string, id: string, event: MessageEventName): Promise<boolean>
   updateAck(sessionId: string, id: string, ack: number): Promise<boolean>
   markEmitted(sessionId: string, ids: string[], at: Date): Promise<number>
@@ -101,8 +104,11 @@ const emitClientEvent = (emit: Emit, event: ClientEvent): Promise<void> =>
 export class SessionEventPipeline {
   private readonly logger = new Logger(SessionEventPipeline.name)
   private readonly buffer: InboundOrderBuffer<ClientEvent> | undefined
-  // The event each held message arrived as, to publish it under the same name
-  private readonly heldAs = new Map<string, MessageEventName>()
+  // The event each message that has not gone out arrived as (held, or its publish failed): it is
+  // published under that name, and parked first if the shutdown keeps the message back
+  private readonly arrival = new Map<string, MessageEvent>()
+  // Stored incoming messages whose publish failed: no event about one may go out before it
+  private readonly failed = new Set<string>()
   private readonly replays = new Map<string, NodeJS.Timeout>()
   // Failed replays in a row per chat, for the backoff
   private readonly replayFailures = new Map<string, number>()
@@ -134,8 +140,13 @@ export class SessionEventPipeline {
   private halted = false
   // Incoming messages kept back since `halt`: an event about one of them must not go out before it
   private readonly keptBack = new Set<string>()
-  // Followers that reached a message while its release was running when `halt` came
-  private readonly lateFollowers = new Map<string, ClientEvent[]>()
+  // The messages a release was given and has not dealt with yet, each with the events that reached it
+  // after `halt`: the release publishes them behind it, or keeps them back with it
+  private readonly releasing = new Map<string, ClientEvent[]>()
+  // Messages the database refused: no later run can publish them
+  private readonly unstored = new Set<string>()
+  // Parked events read back from Redis: they are in their list already
+  private readonly fromRedis = new WeakSet<ClientEvent>()
   // The writes of parked followers, one at a time so they keep their order; `close` waits for them
   private parking: Promise<void> = Promise.resolve()
   // Messages whose parked followers were read back and are removed once the message is out
@@ -179,16 +190,29 @@ export class SessionEventPipeline {
 
   // The shutdown is about to stop the consumers: from here on an incoming message is stored and not
   // published, so it keeps `emittedAt` null and the next `ready` feeds it back. The events about it
-  // are not stored, so they are parked until then.
+  // are not stored, so they are parked until then. What no later run could publish (our own messages,
+  // those the database refused) still goes out.
   halt(): void {
     this.halted = true
-    for (const { messageId, handed, followers } of this.buffer?.close() ?? []) {
-      // The release in progress keeps these back with the message, behind what it was given
-      if (handed) this.lateFollowers.set(messageId, followers)
-      else this.keepBack(messageId, followers)
+    for (const { message, handed, followers } of this.buffer?.close() ?? []) {
+      const pending = this.releasing.get(message.id)
+      if (pending) {
+        pending.push(...followers)
+      } else if (handed && !this.failed.has(message.id)) {
+        for (const follower of followers) this.publishNow(follower)
+      } else if (this.waitsForNextRun(message)) {
+        // The events a failed release left behind are the older ones
+        this.keepBack(message.id, [...(this.orphans.get(message.id) ?? []), ...followers])
+        this.orphans.delete(message.id)
+      } else {
+        this.publishNow(this.asEvent(message), followers)
+      }
     }
-    for (const [messageId, followers] of this.orphans) this.keepBack(messageId, followers)
-    this.orphans.clear()
+    for (const [messageId, followers] of this.orphans) {
+      if (this.releasing.has(messageId)) continue
+      this.keepBack(messageId, followers)
+      this.orphans.delete(messageId)
+    }
     for (const timer of this.replays.values()) clearTimeout(timer)
     this.replays.clear()
   }
@@ -258,8 +282,11 @@ export class SessionEventPipeline {
           ])
         }
       }
-      // A message that was not stored goes out even after `halt`: no later run could publish it
-      if (!this.halted || !this.holdForNextRun(event, stored !== false)) this.route(event)
+      // Not when its other event is waiting already, or failed: that one is stored
+      if (!stored && isMessageEvent(event) && !this.arrival.has(event.data.id)) {
+        if (!this.keptBack.has(event.data.id)) this.unstored.add(event.data.id)
+      }
+      if (!this.halted || !this.holdForNextRun(event, stored && stored.emitted)) this.route(event)
       if (event.event === 'ready') await this.recover()
     } catch (error) {
       this.fail('event', error)
@@ -346,8 +373,11 @@ export class SessionEventPipeline {
     }
   }
 
-  // false when the event could not be stored; otherwise whether the send policy still has to see it
-  private async store(event: ClientEvent): Promise<false | { policyPending: boolean }> {
+  // false when the event could not be stored; otherwise whether the send policy still has to see it,
+  // and whether the stored message was published already
+  private async store(
+    event: ClientEvent
+  ): Promise<false | { policyPending: boolean; emitted: boolean }> {
     const { sessionId, storeBodies } = this.options
     try {
       if (isMessageEvent(event)) {
@@ -359,11 +389,11 @@ export class SessionEventPipeline {
             this.deps.handleIncoming !== undefined
           )
         )
-        return { policyPending: !row.policyHandledAt }
+        return { policyPending: !row.policyHandledAt, emitted: Boolean(row.emittedAt) }
       } else if (event.event === 'message_ack') {
         await this.deps.messages.updateAck(sessionId, event.data.message.id, event.data.ack)
       }
-      return { policyPending: false }
+      return { policyPending: false, emitted: false }
     } catch (error) {
       this.fail('store', error)
       return false
@@ -376,7 +406,7 @@ export class SessionEventPipeline {
       // The twin event of a message that is held (message and message_create) waits behind it
       if (this.buffer?.holdBehind(message.id, event)) return
       if (this.buffer?.offer(message)) {
-        this.heldAs.set(message.id, event.event)
+        this.arrival.set(message.id, event)
         return
       }
     } else {
@@ -386,25 +416,43 @@ export class SessionEventPipeline {
     this.publishNow(event)
   }
 
-  // After `halt`: true when the event waits for the next run, which is the case of a stored incoming
-  // message and of every event about a message that is waiting
-  private holdForNextRun(event: ClientEvent, stored: boolean): boolean {
-    if (isMessageEvent(event)) {
-      const { id, fromMe } = event.data
-      if (fromMe || !stored) return false
-      // The row replays as `message`; its twin comes back from the parked events
-      this.keepBack(id, event.event === 'message_create' ? [event] : [])
+  // Only a stored incoming message is fed back by a later run
+  private waitsForNextRun(message: MessageDto): boolean {
+    return !message.fromMe && !this.unstored.has(message.id)
+  }
+
+  // After `halt`: true when the event is not to be published now, because it is a message that waits
+  // for the next run or it is about one that has not gone out
+  private holdForNextRun(event: ClientEvent, emitted: boolean): boolean {
+    const target = isMessageEvent(event) ? event.data.id : followedMessageId(event)
+    if (target === undefined) return false
+    const pending = this.releasing.get(target)
+    if (pending) {
+      pending.push(event)
       return true
     }
-    const target = followedMessageId(event)
-    if (target === undefined || !this.keptBack.has(target)) return false
+    if (isMessageEvent(event)) {
+      // The second event of a message that is out, or on its way, follows it
+      if (!this.waitsForNextRun(event.data) || emitted || this.inFlight.has(target)) return false
+    } else if (!this.keptBack.has(target) && !this.failed.has(target)) {
+      return false
+    }
     this.keepBack(target, [event])
     return true
   }
 
+  private asEvent(message: MessageDto): ClientEvent {
+    return { event: this.arrival.get(message.id)?.event ?? 'message', data: message }
+  }
+
+  // The first time a message is kept back, the event it arrived as is parked ahead of the others,
+  // unless it was read back from Redis and is in the list already
   private keepBack(messageId: string, followers: ClientEvent[]): void {
+    const arrived = this.keptBack.has(messageId) ? undefined : this.arrival.get(messageId)
+    const first = arrived && !this.restored.has(messageId) ? [arrived] : []
     this.keptBack.add(messageId)
-    for (const follower of followers) {
+    for (const follower of [...first, ...followers]) {
+      if (this.fromRedis.has(follower)) continue
       this.parking = this.parking.then(async () => {
         try {
           await this.deps.parked.add(this.options.sessionId, messageId, follower)
@@ -415,17 +463,15 @@ export class SessionEventPipeline {
     }
   }
 
-  // The messages of a release that `halt` cut, or came before: kept back with their events
-  private keepBackItems(items: ReleasedBatch<ClientEvent>['items']): void {
-    for (const { message, followers } of items) {
-      if (message.fromMe) continue
-      this.keepBack(message.id, [
-        ...(this.orphans.get(message.id) ?? []),
-        ...followers,
-        ...(this.lateFollowers.get(message.id) ?? [])
-      ])
-      this.orphans.delete(message.id)
-    }
+  // A message of a release that `halt` cut, or came before, with its events
+  private keepBackReleased({ message, followers }: ReleasedItem<ClientEvent>): void {
+    this.keepBack(message.id, [
+      ...(this.orphans.get(message.id) ?? []),
+      ...followers,
+      ...(this.releasing.get(message.id) ?? [])
+    ])
+    this.orphans.delete(message.id)
+    this.releasing.delete(message.id)
   }
 
   // `followers` go out right behind the message, in the same turn of the sequencer
@@ -441,6 +487,7 @@ export class SessionEventPipeline {
       })
       .then(async published => {
         if (published && isMessageEvent(event)) {
+          this.arrival.delete(event.data.id)
           this.replayFailures.delete(event.data.chatId)
           await this.markEmitted([event.data.id])
         }
@@ -448,13 +495,24 @@ export class SessionEventPipeline {
       .catch((error: unknown) => {
         this.fail('publish', error)
         // Only incoming messages are stored for replay
-        if (isMessageEvent(event) && !event.data.fromMe) this.scheduleReplay(event.data.chatId)
+        if (!isMessageEvent(event) || event.data.fromMe) return
+        // Parked events that did not go out are read again by the replay
+        if (!this.restored.delete(event.data.id)) this.noteFailed(event)
+        this.scheduleReplay(event.data.chatId)
       })
     this.publishing.add(flow)
     void flow.finally(() => {
       this.publishing.delete(flow)
       if (messageId !== undefined) this.inFlight.delete(messageId)
     })
+  }
+
+  private noteFailed(event: MessageEvent): void {
+    if (this.unstored.has(event.data.id)) return
+    this.failed.add(event.data.id)
+    if (!this.arrival.has(event.data.id)) this.arrival.set(event.data.id, event)
+    // `halt` came while it was failing: nothing else would keep it back
+    if (this.halted) this.keepBack(event.data.id, [])
   }
 
   private track<T>(work: Promise<T>): Promise<T> {
@@ -472,28 +530,24 @@ export class SessionEventPipeline {
   private async release(batch: ReleasedBatch<ClientEvent>): Promise<void> {
     const published: MessageDto[] = []
     let failed = false
+    // Before the first await: a `halt` from here on leaves these messages to this release
+    for (const { message } of batch.items) this.releasing.set(message.id, [])
     await this.deps.sequencer.run(this.options.sessionId, async emit => {
-      if (this.closed) return
       try {
-        for (const [index, { message, followers }] of batch.items.entries()) {
+        for (const item of batch.items) {
           // A pipeline that closed halfway leaves the rest stored, for the next start
           if (this.closed) return
-          if (this.halted) {
-            this.keepBackItems(batch.items.slice(index))
-            return
-          }
-          await emit(this.heldAs.get(message.id) ?? 'message', message)
-          published.push(message)
-          this.countHeld(message)
-          await this.emitFollowers(emit, [...(this.orphans.get(message.id) ?? []), ...followers])
-          this.orphans.delete(message.id)
+          if (this.halted && this.waitsForNextRun(item.message)) this.keepBackReleased(item)
+          else await this.releaseItem(emit, item, published)
         }
       } catch (error) {
         failed = true
         this.fail('publish', error)
         return
+      } finally {
+        this.endRelease(batch, published)
       }
-      if (!this.options.batchEnabled || this.halted) return
+      if (!this.options.batchEnabled || this.halted || this.closed) return
       const summary = this.summaryOf(batch)
       if (!summary) return
       try {
@@ -503,11 +557,45 @@ export class SessionEventPipeline {
         this.fail('publish', error)
       }
     })
-    if (!this.closed) this.forget(batch, published)
     this.keepForReplay(batch, published, failed)
     await this.markEmitted(published.map(message => message.id))
+    for (const message of published) this.inFlight.delete(message.id)
     if (!failed) this.replayFailures.delete(batch.chatId)
     else if (this.hasIncomingLeft(batch, published)) this.scheduleReplay(batch.chatId)
+  }
+
+  private async releaseItem(
+    emit: Emit,
+    { message, followers }: ReleasedItem<ClientEvent>,
+    published: MessageDto[]
+  ): Promise<void> {
+    await emit(this.arrival.get(message.id)?.event ?? 'message', message)
+    published.push(message)
+    // Out, though not marked yet: what comes about it follows it
+    this.inFlight.add(message.id)
+    this.countHeld(message)
+    await this.emitFollowers(emit, [...(this.orphans.get(message.id) ?? []), ...followers])
+    this.orphans.delete(message.id)
+    // And what reached it after `halt`, while it was going out
+    for (;;) {
+      const late = this.releasing.get(message.id)?.splice(0) ?? []
+      if (late.length === 0) break
+      await this.emitFollowers(emit, late)
+    }
+    this.releasing.delete(message.id)
+  }
+
+  // In the turn of the sequencer, so no `halt` falls between the publishing and this
+  private endRelease(batch: ReleasedBatch<ClientEvent>, published: MessageDto[]): void {
+    const done = new Set(published.map(message => message.id))
+    const left = batch.items.filter(item => !done.has(item.message.id))
+    for (const item of left) {
+      if (!this.waitsForNextRun(item.message)) continue
+      this.failed.add(item.message.id)
+      if (this.halted && this.releasing.has(item.message.id)) this.keepBackReleased(item)
+    }
+    if (!this.closed) this.forget(batch, published)
+    for (const { message } of batch.items) this.releasing.delete(message.id)
   }
 
   // Only incoming messages are stored for replay: a batch of our own messages has nothing to replay
@@ -521,7 +609,7 @@ export class SessionEventPipeline {
     const done = new Set(published.map(message => message.id))
     for (const { message, followers } of batch.items) {
       if (done.has(message.id)) {
-        this.heldAs.delete(message.id)
+        this.arrival.delete(message.id)
       } else if (followers.length > 0) {
         this.orphans.set(message.id, [...(this.orphans.get(message.id) ?? []), ...followers])
       }
@@ -588,6 +676,10 @@ export class SessionEventPipeline {
   // at-least-once, and the consumers drop duplicates by message id
   private async markEmitted(ids: string[]): Promise<void> {
     if (ids.length === 0) return
+    for (const id of ids) {
+      this.unstored.delete(id)
+      this.failed.delete(id)
+    }
     for (const reader of this.readers) for (const id of ids) reader.add(id)
     try {
       await this.deps.messages.markEmitted(this.options.sessionId, ids, new Date())
@@ -608,23 +700,27 @@ export class SessionEventPipeline {
     }
   }
 
-  // The events the shutdown of an earlier run parked behind these messages. One list that cannot be
-  // read does not keep its message back.
-  private async readParked(rows: StoredMessage[]): Promise<Map<string, ClientEvent[]>> {
-    const found = new Map<string, ClientEvent[]>()
+  // The events the shutdown of an earlier run parked behind these messages. A message whose list
+  // cannot be read is `unread`: published without it, its events would be lost.
+  private async readParked(
+    rows: StoredMessage[]
+  ): Promise<{ parked: Map<string, ClientEvent[]>; unread: Set<string> }> {
+    const parked = new Map<string, ClientEvent[]>()
+    const unread = new Set<string>()
     await Promise.all(
       rows.map(async ({ id }) => {
         // Already behind its message in this run
         if (this.restored.has(id)) return
         try {
           const events = await this.deps.parked.list(this.options.sessionId, id)
-          if (events.length > 0) found.set(id, events)
+          if (events.length > 0) parked.set(id, events)
         } catch (error) {
+          unread.add(id)
           this.fail('replay', error)
         }
       })
     )
-    return found
+    return { parked, unread }
   }
 
   // Feeds the stored, unpublished messages of the session back through the order buffer. It runs on
@@ -632,7 +728,7 @@ export class SessionEventPipeline {
   private async recover(): Promise<void> {
     await this.retryPolicy()
     try {
-      await this.feed(await this.listUnemitted())
+      await this.replayUnemitted()
     } catch (error) {
       this.fail('replay', error)
     }
@@ -749,21 +845,27 @@ export class SessionEventPipeline {
     }
   }
 
-  // Without the rows marked as emitted while the query ran: a batch can finish after the database
-  // answered and before the rows are fed, and those would be published a second time
-  private async listUnemitted(chatId?: string): Promise<StoredMessage[]> {
+  // Feeds back the stored, unpublished messages, with their parked events, and resolves with the rows
+  // found. Without those marked as emitted while it was reading: a batch can finish after the database
+  // answered and before the rows are fed, and those would be published a second time.
+  private async replayUnemitted(chatId?: string): Promise<StoredMessage[]> {
     const emittedMeanwhile = new Set<string>()
     this.readers.add(emittedMeanwhile)
     try {
       const rows = await this.deps.messages.listUnemitted(this.options.sessionId, chatId)
-      return rows.filter(row => !emittedMeanwhile.has(row.id))
+      const { parked, unread } = await this.readParked(
+        rows.filter(row => !emittedMeanwhile.has(row.id))
+      )
+      const pending = rows.filter(row => !emittedMeanwhile.has(row.id))
+      if (!this.closed) this.feed(pending, parked, unread)
+      return pending
     } finally {
       this.readers.delete(emittedMeanwhile)
     }
   }
 
   private scheduleReplay(chatId: string): void {
-    if (this.closed || this.replays.has(chatId)) return
+    if (this.closed || this.halted || this.replays.has(chatId)) return
     const failures = this.replayFailures.get(chatId) ?? 0
     this.replayFailures.set(chatId, failures + 1)
     const delayMs = Math.min(
@@ -780,13 +882,12 @@ export class SessionEventPipeline {
   private async replayChat(chatId: string): Promise<void> {
     if (this.closed) return
     try {
-      const rows = await this.listUnemitted(chatId)
+      const rows = await this.replayUnemitted(chatId)
       // Nothing left to replay: what a failed batch carried belongs to a burst that is over
       if (rows.length === 0) {
         this.carried.delete(chatId)
         this.replayFailures.delete(chatId)
       }
-      await this.feed(rows)
     } catch (error) {
       this.fail('replay', error)
       this.scheduleReplay(chatId)
@@ -795,14 +896,22 @@ export class SessionEventPipeline {
 
   // Rows come oldest first. The buffer sorts a chat on its own flush; without a buffer they go out
   // in this order.
-  private async feed(rows: StoredMessage[]): Promise<void> {
-    // Read first: the messages then enter the order buffer together
-    const parked = await this.readParked(rows)
-    if (this.closed) return
+  private feed(
+    rows: StoredMessage[],
+    parked: Map<string, ClientEvent[]>,
+    unread: Set<string>
+  ): void {
     const unreadable: string[] = []
+    // Chats with a message left for later: the ones behind it wait with it
+    const waiting = new Set<string>()
     for (const row of rows) {
       // Already on its way out: publishing it again would repeat it
       if (this.inFlight.has(row.id)) continue
+      if (unread.has(row.id) || waiting.has(row.chatId)) {
+        waiting.add(row.chatId)
+        this.scheduleReplay(row.chatId)
+        continue
+      }
       const message = toMessageDto(row)
       if (!message) {
         this.fail('replay', new Error('stored message does not fit the DTO'))
@@ -817,19 +926,27 @@ export class SessionEventPipeline {
 
   // Into the order buffer even when the message is not late: it was stored first, so it must be
   // sorted with the others of its chat. Without a buffer it goes out as it comes.
-  private hold(message: MessageDto, reason: BatchReason, followers: ClientEvent[] = []): void {
+  private hold(message: MessageDto, reason: BatchReason, parked: ClientEvent[] = []): void {
     // After `halt` the row and its parked events stay for the next run
     if (this.halted) {
       this.keepBack(message.id, [])
       return
     }
-    if (followers.length > 0) this.restored.add(message.id)
+    for (const event of parked) this.fromRedis.add(event)
+    // With both of its events parked, the first one names the row; otherwise it is the `message`
+    // that was parked or never came, and a parked `message_create` goes out behind it
+    const twins = parked.filter(isMessageEvent)
+    const first = twins.some(twin => twin.event === 'message') ? twins[0] : undefined
+    const event: MessageEvent = { event: first?.event ?? 'message', data: message }
+    const followers = parked.filter(follower => follower !== first)
     if (!this.buffer) {
-      this.publishNow({ event: 'message', data: message }, followers)
+      if (parked.length > 0) this.restored.add(message.id)
+      this.publishNow(event, followers)
       return
     }
     if (!this.buffer.offer(message, reason, true)) return
-    if (!this.heldAs.has(message.id)) this.heldAs.set(message.id, 'message')
+    if (parked.length > 0) this.restored.add(message.id)
+    if (!this.arrival.has(message.id)) this.arrival.set(message.id, event)
     for (const follower of followers) this.buffer.holdBehind(message.id, follower)
   }
 

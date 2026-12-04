@@ -17,10 +17,11 @@ export interface ParkedFollowers {
 // do not stay for ever
 export const PARKED_TTL_S = 7 * 24 * 3600
 
-// What `add` writes: an event that can follow a message, or the twin of the message itself. Only the
-// shape is checked, the data types cannot be checked at run time.
+// What `add` writes: an event that can follow a message, or one of the two events of the message
+// itself. Only the shape is checked, the data types cannot be checked at run time.
 const Parked = z.object({
   event: z.enum([
+    'message',
     'message_create',
     'message_ack',
     'message_edit',

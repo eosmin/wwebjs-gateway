@@ -19,7 +19,7 @@ interface Built {
   service: EventPipelineService
   bus: EventBusService
   published: EventEnvelope[]
-  redis: { status: string; incr: jest.Mock; set: jest.Mock; del: jest.Mock }
+  redis: { status: string; incr: jest.Mock; set: jest.Mock; del: jest.Mock; lrange: jest.Mock }
   messages: Record<
     | 'upsert'
     | 'claimEvent'
@@ -44,7 +44,8 @@ function build(env: Record<string, string> = {}): Built {
     status: 'ready',
     incr: jest.fn(() => Promise.resolve(++seq)),
     set: jest.fn(() => Promise.resolve('OK')),
-    del: jest.fn(() => Promise.resolve(1))
+    del: jest.fn(() => Promise.resolve(1)),
+    lrange: jest.fn(() => Promise.resolve([]))
   }
   const messages = {
     upsert: jest.fn(() => Promise.resolve({})),
@@ -483,6 +484,51 @@ describe('EventPipelineService', () => {
     await jest.advanceTimersByTimeAsync(1)
 
     expect(published).toMatchObject([{ event: 'message' }])
+  })
+
+  it('publishes no incoming message on a session opened after the shutdown flush', async () => {
+    const { service, published } = build()
+    await service.flushAll()
+    const client = new FakeWhatsAppClient(SESSION)
+    await service.open(SESSION, client, { orderingEnabled: true })
+
+    client.emit({
+      event: 'message',
+      data: buildMessageDto({
+        id: 'a',
+        fromMe: false,
+        sentAt: NOW.toISOString(),
+        receivedAt: NOW.toISOString()
+      })
+    })
+    await flush()
+
+    expect(published).toEqual([])
+  })
+
+  it('waits, for a bound, for a close that left the map before it saves the bounds', async () => {
+    const { service, messages, sessions } = build()
+    const client = new FakeWhatsAppClient(SESSION)
+    await service.open(SESSION, client, { orderingEnabled: true })
+    await service.publish(SESSION, 'session_status', { status: 'ready', previous: 'qr' })
+    let stored: () => void = () => undefined
+    messages.upsert.mockImplementationOnce(
+      () => new Promise(resolve => (stored = () => resolve({})))
+    )
+    client.emit({ event: 'message', data: buildMessageDto({ id: 'a', fromMe: true }) })
+    await flush()
+    void service.close(SESSION)
+    let ended = false
+
+    const all = service.closeAll().then(() => (ended = true))
+    await flush()
+    expect(ended).toBe(false)
+    expect(sessions.update).not.toHaveBeenCalled()
+    stored()
+    await jest.advanceTimersByTimeAsync(1000)
+    await all
+
+    expect(ended).toBe(true)
   })
 
   it('replays the stored message once Redis is connected again', async () => {

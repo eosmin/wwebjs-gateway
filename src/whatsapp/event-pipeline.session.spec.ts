@@ -2086,14 +2086,14 @@ describe('SessionEventPipeline after the shutdown flush', () => {
     expect(names(env)).toEqual(['message:unstored'])
   })
 
-  it('publishes the message when its parked events cannot be read', async () => {
+  it('waits to publish a message until its parked events can be read', async () => {
     const env = environment()
     const pipeline = open(env)
     pipeline.halt()
     env.client.emit(message(incoming('kept', 0)))
     await advance(0)
     await pipeline.close()
-    jest.spyOn(env.parked, 'list').mockRejectedValue(new Error('redis down'))
+    jest.spyOn(env.parked, 'list').mockRejectedValueOnce(new Error('redis down'))
 
     const next = await restart(env)
 
@@ -2124,12 +2124,392 @@ describe('SessionEventPipeline halted while a release runs', () => {
     await pipeline.close()
 
     expect(names(env)).toEqual(['message:first'])
+    const parked = env.parked.lists.get('second') ?? []
+    expect(parked.map(event => event.event)).toEqual(['message', 'message_ack', 'message_ack'])
+    expect(parked.slice(1).map(event => (event.data as { ack: number }).ack)).toEqual([1, 2])
+  })
+})
+
+describe('SessionEventPipeline halt, edges', () => {
+  const edit = (data: MessageDto): ClientEvent => ({
+    event: 'message_edit',
+    data: { message: data, newBody: 'edited', prevBody: data.body }
+  })
+  const parkedNames = (env: Env, id: string): string[] =>
+    (env.parked.lists.get(id) ?? []).map(event => event.event)
+
+  const restart = async (env: Env, options: Partial<SessionPipelineOptions> = {}): Promise<Env> => {
+    const next = environment(env)
+    open(next, options)
+    next.client.emit({ event: 'ready', data: {} })
+    await advance(10_000)
+    next.published.splice(0, 1)
+    return next
+  }
+
+  // The next stamp of a `seq` waits until the returned function is called
+  const holdNextSeq = (env: Env): (() => void) => {
+    let letGo: () => void = () => undefined
+    env.nextSeq.mockImplementationOnce(
+      () => new Promise<number>(resolve => (letGo = () => resolve(++env.counter.seq)))
+    )
+    return () => letGo()
+  }
+
+  // The order whatsapp-web.js emits an incoming message in
+  it.each(['held in the buffer', 'after the halt'])(
+    'replays both events of a message, message_create first (%s)',
+    async when => {
+      const env = environment()
+      const pipeline = open(env)
+      const both = incoming('both', 30)
+      if (when === 'after the halt') pipeline.halt()
+      env.client.emit(created(both))
+      env.client.emit(message(both))
+      await advance(0)
+      pipeline.halt()
+      await pipeline.close()
+
+      const next = await restart(env)
+
+      expect(names(next)).toEqual(['message_create:both', 'message:both'])
+    }
+  )
+
+  it('keeps an event about a message the running release has not reached', async () => {
+    const env = environment()
+    const pipeline = open(env)
+    const first = incoming('first', 30)
+    const second = incoming('second', 20)
+    const letGo = holdNextSeq(env)
+    env.client.emit(message(first))
+    env.client.emit(message(second))
+    await advance(OPTIONS.order.windowMs)
+
+    pipeline.halt()
+    env.client.emit(ack(second, 2))
+    await advance(0)
+    letGo()
+    await advance(0)
+    await pipeline.close()
+
+    expect(names(env)).toEqual(['message:first'])
+    expect(parkedNames(env, 'second')).toEqual(['message', 'message_ack'])
+  })
+
+  it('publishes the events about the message whose publish the halt found running', async () => {
+    const env = environment()
+    const pipeline = open(env)
+    const first = incoming('first', 30)
+    const letGo = holdNextSeq(env)
+    env.client.emit(message(first))
+    env.client.emit(ack(first, 1))
+    await advance(OPTIONS.order.windowMs)
+    env.client.emit(edit(first))
+    await advance(0)
+
+    pipeline.halt()
+    env.client.emit(ack(first, 2))
+    await advance(0)
+    letGo()
+    await advance(0)
+    await pipeline.close()
+
+    expect(names(env)).toEqual([
+      'message:first',
+      'message_ack:first',
+      'message_edit:first',
+      'message_ack:first'
+    ])
+    expect(env.parked.lists.size).toBe(0)
+  })
+
+  it('does not park a second time what an earlier shutdown parked', async () => {
+    const env = environment()
+    const pipeline = open(env)
+    pipeline.halt()
+    const kept = incoming('kept', 30)
+    env.client.emit(message(kept))
+    env.client.emit(ack(kept, 2))
+    await advance(0)
+    await pipeline.close()
+
+    const second = environment(env)
+    const again = open(second)
+    second.client.emit({ event: 'ready', data: {} })
+    await advance(0)
+    again.halt()
+    await again.close()
+
+    expect(parkedNames(env, 'kept')).toEqual(['message', 'message_ack'])
+  })
+
+  it('keeps the parked events of a replay that fails, with ordering off', async () => {
+    const env = environment()
+    const pipeline = open(env, { orderingEnabled: false })
+    pipeline.halt()
+    const kept = incoming('kept', 0)
+    env.client.emit(message(kept))
+    env.client.emit(ack(kept, 2))
+    await advance(0)
+    await pipeline.close()
+
+    const next = environment(env)
+    next.nextSeq.mockImplementationOnce(() => Promise.resolve(++next.counter.seq))
+    next.nextSeq.mockRejectedValueOnce(new Error('redis down'))
+    open(next, { orderingEnabled: false })
+    next.client.emit({ event: 'ready', data: {} })
+    await advance(OPTIONS.replayDelayMs * 2)
+
+    expect(names(next).slice(1)).toEqual(['message:kept', 'message_ack:kept'])
+  })
+
+  it('does not publish again a row published while its parked events were read', async () => {
+    const env = environment()
+    const pipeline = open(env)
+    const held = incoming('held', 30)
+    env.client.emit(message(held))
+    await advance(0)
+    let answer: () => void = () => undefined
+    jest
+      .spyOn(env.parked, 'list')
+      .mockImplementationOnce(
+        () => new Promise<ClientEvent[]>(resolve => (answer = () => resolve([])))
+      )
+
+    env.client.emit({ event: 'ready', data: {} })
+    await advance(OPTIONS.order.windowMs)
+    answer()
+    await advance(10_000)
+    await pipeline.close()
+
+    expect(names(env).filter(name => name === 'message:held')).toHaveLength(1)
+  })
+
+  it('publishes the second event of a message that had gone out', async () => {
+    const env = environment()
+    const pipeline = open(env)
+    const both = incoming('both', 0)
+    env.client.emit(created(both))
+    await advance(0)
+    pipeline.halt()
+
+    env.client.emit(message(both))
+    env.client.emit(ack(both, 2))
+    await advance(0)
+
+    expect(names(env)).toEqual(['message_create:both', 'message:both', 'message_ack:both'])
+    expect(env.parked.lists.size).toBe(0)
+  })
+
+  it('publishes a held message the database refused: no later run could', async () => {
+    const env = environment()
+    const pipeline = open(env)
+    env.messages.failUpsert = true
+    env.client.emit(message(incoming('unstored', 30)))
+    await advance(0)
+
+    pipeline.halt()
+    await advance(0)
+
+    expect(names(env)).toEqual(['message:unstored'])
+    expect(env.parked.lists.size).toBe(0)
+  })
+
+  it('publishes one of our own messages the flush could not: no later run would', async () => {
+    const env = environment()
+    const pipeline = open(env)
+    const theirs = incoming('theirs', 30)
+    const ours = incoming('ours', 0, { fromMe: true })
+    env.client.emit(message(theirs))
+    env.client.emit(created(ours))
+    env.client.emit(ack(ours, 1))
+    await advance(0)
+
+    pipeline.halt()
+    env.client.emit(ack(ours, 2))
+    await advance(0)
+    await pipeline.close()
+
+    expect(names(env)).toEqual(['message_create:ours', 'message_ack:ours', 'message_ack:ours'])
+    expect(parkedNames(env, 'ours')).toEqual([])
+  })
+})
+
+describe('SessionEventPipeline halt after something failed', () => {
+  const restart = async (env: Env, options: Partial<SessionPipelineOptions> = {}): Promise<Env> => {
+    const next = environment(env)
+    open(next, options)
+    next.client.emit({ event: 'ready', data: {} })
+    await advance(10_000)
+    next.published.splice(0, 1)
+    return next
+  }
+
+  // The next stamp of a `seq` waits until it is let go or refused
+  const holdNextSeq = (env: Env): { letGo: () => void; refuse: () => void } => {
+    const held = { letGo: (): void => undefined, refuse: (): void => undefined }
+    env.nextSeq.mockImplementationOnce(
+      () =>
+        new Promise<number>((resolve, reject) => {
+          held.letGo = () => resolve(++env.counter.seq)
+          held.refuse = () => reject(new Error('redis down'))
+        })
+    )
+    return held
+  }
+
+  it.each([true, false])(
+    'replays both events of a message whose publish had failed (ordering %s)',
+    async orderingEnabled => {
+      const env = environment()
+      const pipeline = open(env, { orderingEnabled })
+      const both = incoming('both', 30)
+      env.nextSeq.mockRejectedValueOnce(new Error('redis down'))
+      env.client.emit(message(both))
+      if (orderingEnabled) env.client.emit(created(both))
+      await advance(OPTIONS.order.windowMs)
+      pipeline.halt()
+      if (!orderingEnabled) env.client.emit(created(both))
+      await advance(0)
+      await pipeline.close()
+
+      const next = await restart(env, { orderingEnabled })
+
+      expect(names(next)).toEqual(['message:both', 'message_create:both'])
+    }
+  )
+
+  it('keeps an event behind a message whose publish had failed', async () => {
+    const env = environment()
+    const pipeline = open(env)
+    const failed = incoming('failed', 0)
+    env.nextSeq.mockRejectedValueOnce(new Error('redis down'))
+    env.client.emit(message(failed))
+    await advance(0)
+    pipeline.halt()
+    env.client.emit(ack(failed, 2))
+    await advance(0)
+    await pipeline.close()
+
+    expect(names(env)).toEqual([])
+    expect(names(await restart(env))).toEqual(['message:failed', 'message_ack:failed'])
+  })
+
+  it('does not keep back what is about a message the running release already published', async () => {
+    const env = environment()
+    const pipeline = open(env)
+    const first = incoming('first', 30)
+    const second = incoming('second', 20)
+    env.client.emit(message(first))
+    env.client.emit(message(second))
+    env.nextSeq.mockImplementationOnce(() => Promise.resolve(++env.counter.seq))
+    const held = holdNextSeq(env)
+    await advance(OPTIONS.order.windowMs)
+
+    pipeline.halt()
+    env.client.emit(created(first))
+    env.client.emit(ack(first, 2))
+    await advance(0)
+    held.letGo()
+    await advance(0)
+
+    expect(names(env)).toEqual([
+      'message:first',
+      'message:second',
+      'message_create:first',
+      'message_ack:first'
+    ])
+    expect(env.parked.lists.has('first')).toBe(false)
+  })
+
+  it('keeps back the events of a message that failed while the release was being written', async () => {
+    const env = environment()
+    const pipeline = open(env)
+    const first = incoming('first', 30)
+    const second = incoming('second', 20)
+    let written: () => void = () => undefined
+    jest
+      .spyOn(env.messages, 'markEmitted')
+      .mockImplementationOnce(() => new Promise<number>(resolve => (written = () => resolve(1))))
+    env.client.emit(message(first))
+    env.client.emit(message(second))
+    env.nextSeq.mockImplementationOnce(() => Promise.resolve(++env.counter.seq))
+    const held = holdNextSeq(env)
+    await advance(OPTIONS.order.windowMs)
+    env.client.emit(ack(second, 2))
+    await advance(0)
+    held.refuse()
+    await advance(0)
+
+    pipeline.halt()
+    written()
+    await advance(0)
+    await pipeline.close()
+
+    expect(names(env)).toEqual(['message:first'])
     expect(env.parked.lists.get('second')?.map(event => event.event)).toEqual([
-      'message_ack',
+      'message',
       'message_ack'
     ])
+  })
+
+  it('does not let a later message of a chat pass one whose parked events cannot be read', async () => {
+    const env = environment()
+    const pipeline = open(env)
+    pipeline.halt()
+    env.client.emit(message(incoming('older', 30)))
+    env.client.emit(message(incoming('newer', 20)))
+    await advance(0)
+    await pipeline.close()
+    jest.spyOn(env.parked, 'list').mockRejectedValueOnce(new Error('redis down'))
+
+    const next = await restart(env)
+
+    expect(names(next).filter(name => name.startsWith('message:'))).toEqual([
+      'message:older',
+      'message:newer'
+    ])
+  })
+
+  it('keeps a message back when only the store of its second event fails', async () => {
+    const env = environment()
+    const pipeline = open(env)
+    pipeline.halt()
+    const kept = incoming('kept', 0)
+    env.client.emit(message(kept))
+    await advance(0)
+    env.messages.failUpsert = true
+    env.client.emit(created(kept))
+    await advance(0)
+
+    expect(names(env)).toEqual([])
+    expect(env.parked.lists.get('kept')?.map(event => event.event)).toEqual([
+      'message',
+      'message_create'
+    ])
+  })
+
+  it('parks the older events of a message before the newer ones', async () => {
+    const env = environment()
+    const pipeline = open(env)
+    const twice = incoming('twice', 30)
+    env.nextSeq.mockRejectedValueOnce(new Error('redis down'))
+    env.client.emit(message(twice))
+    env.client.emit(ack(twice, 1))
+    await advance(OPTIONS.order.windowMs)
+    await advance(OPTIONS.replayDelayMs)
+    env.client.emit(ack(twice, 2))
+    await advance(0)
+
+    pipeline.halt()
+    await pipeline.close()
+
     expect(
-      env.parked.lists.get('second')?.map(event => (event.data as { ack: number }).ack)
+      env.parked.lists
+        .get('twice')
+        ?.slice(1)
+        .map(event => (event.data as { ack: number }).ack)
     ).toEqual([1, 2])
   })
 })

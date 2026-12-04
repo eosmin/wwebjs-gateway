@@ -28,6 +28,7 @@ const DEDUPE_TIMEOUT_MS = 1000
 const DB_TIMEOUT_MS = 5000
 const FETCH_TIMEOUT_MS = 10_000
 const POLICY_TIMEOUT_MS = 5000
+const CLOSING_TIMEOUT_MS = 1000
 const REPLAY_DELAY_MS = 5000
 const MAX_REPLAY_DELAY_MS = 60_000
 // The shutdown has 30 s in all (HARD_EXIT_MS): publishing what the buffers hold gets a part of it
@@ -57,6 +58,10 @@ export interface OpenSessionOptions {
 export class EventPipelineService implements OnApplicationShutdown {
   private readonly logger = new Logger(EventPipelineService.name)
   private readonly pipelines = new Map<string, SessionEventPipeline>()
+  // Closes still running, of pipelines that left the map already
+  private readonly closing = new Set<Promise<void>>()
+  // The shutdown flushed: a pipeline opened from here on publishes no incoming message either
+  private flushed = false
   private readonly sequencer: EventSequencer
   private readonly seqAllocator: SeqAllocator
   private readonly activity: ActivityRecorder
@@ -154,6 +159,7 @@ export class EventPipelineService implements OnApplicationShutdown {
     // Registered before the first await, so a second open of the session finds this one and closes it
     this.pipelines.set(sessionId, pipeline)
     await previous?.close()
+    if (this.flushed) pipeline.halt()
     pipeline.start()
   }
 
@@ -161,8 +167,13 @@ export class EventPipelineService implements OnApplicationShutdown {
     const pipeline = this.pipelines.get(sessionId)
     if (!pipeline) return
     this.pipelines.delete(sessionId)
-    await pipeline.close()
-    await this.activity.flush(sessionId)
+    const closed = pipeline.close().then(() => this.activity.flush(sessionId))
+    this.closing.add(closed)
+    try {
+      await closed
+    } finally {
+      this.closing.delete(closed)
+    }
   }
 
   // Hands the reconciliation's finds to the session's pipeline (see SessionEventPipeline.reconcile).
@@ -205,6 +216,7 @@ export class EventPipelineService implements OnApplicationShutdown {
   // published in time is dropped by `closeAll`: its rows stay unemitted and the next
   // `ready` feeds them back.
   async flushAll(): Promise<void> {
+    this.flushed = true
     await Promise.all(
       [...this.pipelines.entries()].map(async ([sessionId, pipeline]) => {
         try {
@@ -224,6 +236,13 @@ export class EventPipelineService implements OnApplicationShutdown {
   // Postgres and Redis are still open; the hook below only makes sure it ran.
   async closeAll(): Promise<void> {
     await Promise.all([...this.pipelines.keys()].map(sessionId => this.close(sessionId)))
+    // Also those a session teardown started and the shutdown stopped waiting for: they may still be
+    // parking events. Bounded, so the `seq` bounds are saved either way.
+    await withTimeout(Promise.allSettled([...this.closing]), CLOSING_TIMEOUT_MS, 'pipeline close')
+      .then(() => undefined)
+      .catch(() => {
+        this.logger.warn('A pipeline did not close in time')
+      })
     await this.seqAllocator.flushAll()
   }
 

@@ -668,8 +668,8 @@ describe('InboundOrderBuffer', () => {
       built.buffer.offer(incoming('a', 30))
       built.buffer.holdBehind('a', 'ack-a')
 
-      expect(built.buffer.close()).toEqual([
-        { messageId: 'a', handed: false, followers: ['ack-a'] }
+      expect(built.buffer.close()).toMatchObject([
+        { message: { id: 'a' }, handed: false, followers: ['ack-a'] }
       ])
     })
 
@@ -681,8 +681,8 @@ describe('InboundOrderBuffer', () => {
       await jest.advanceTimersByTimeAsync(1500)
       built.buffer.holdBehind('a', 'edit-a')
 
-      expect(built.buffer.close()).toEqual([
-        { messageId: 'a', handed: true, followers: ['edit-a'] }
+      expect(built.buffer.close()).toMatchObject([
+        { message: { id: 'a' }, handed: true, followers: ['edit-a'] }
       ])
       finish()
     })
