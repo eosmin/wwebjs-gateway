@@ -21,6 +21,7 @@ import type { RedisService } from '../infra/redis/redis.service.js'
 
 import type { DeliveryEnvelope, DeliveryQueueService } from './delivery-queue.service.js'
 import { DeliveryAttemptFailed, DeliveryProcessor } from './delivery.processor.js'
+import { WebhookBreaker } from './webhook-breaker.js'
 import type { WebhookService } from './webhook.service.js'
 
 const LOOPBACK = '127.0.0.1'
@@ -200,7 +201,7 @@ describe('DeliveryProcessor', () => {
         return Promise.resolve(true)
       }
     )
-    const failUnqueued = jest.fn((_id: string, _error: string) => Promise.resolve())
+    const failUnqueued = jest.fn((_id: string, _error: string) => Promise.resolve(true))
     const metrics = new MetricsService()
     const abandoned = new Set<string>()
     const config = parseEnv({
@@ -209,6 +210,7 @@ describe('DeliveryProcessor', () => {
       WEBHOOK_TIMEOUT_MS: '2000',
       ...options.env
     })
+    const breaker = new WebhookBreaker(config, metrics)
     const processor = new DeliveryProcessor(
       config,
       { client: {} } as unknown as RedisService,
@@ -217,10 +219,12 @@ describe('DeliveryProcessor', () => {
       metrics,
       {
         takeAbandoned: (jobId: string) => abandoned.delete(jobId)
-      } as unknown as DeliveryQueueService
+      } as unknown as DeliveryQueueService,
+      breaker
     )
     return {
       abandoned,
+      breaker,
       processor,
       require,
       row,
@@ -233,12 +237,20 @@ describe('DeliveryProcessor', () => {
   }
 
   const job = (
-    overrides: { data?: unknown; attemptsMade?: number; attempts?: number } = {}
+    overrides: {
+      data?: unknown
+      attemptsMade?: number
+      attempts?: number
+      attemptsStarted?: number
+      timestamp?: number
+    } = {}
   ): Parameters<DeliveryProcessor['process']>[0] => ({
     id: 'd1_job',
     data: overrides.data ?? { deliveryId: 'd1', webhookId: 'w1', envelope: envelope() },
     attemptsMade: overrides.attemptsMade ?? 0,
     opts: { attempts: overrides.attempts ?? 3 },
+    attemptsStarted: overrides.attemptsStarted ?? 1,
+    timestamp: overrides.timestamp ?? Date.now(),
     moveToDelayed: jest.fn(() => Promise.resolve())
   })
 
@@ -272,6 +284,138 @@ describe('DeliveryProcessor', () => {
     await expect(processor.process(job())).resolves.toBe('dropped')
 
     expect(received).toHaveLength(0)
+  })
+
+  describe('a paused webhook', () => {
+    const quick = { WEBHOOK_BREAKER_THRESHOLD: '2', WEBHOOK_BREAKER_COOLDOWN_MS: '60000' }
+    const failing = (): void => {
+      answer = () => ({ status: 500 })
+    }
+    const pauseIt = async (processor: DeliveryProcessor): Promise<void> => {
+      failing()
+      for (let index = 0; index < 2; index += 1) {
+        await expect(processor.process(job())).rejects.toBeInstanceOf(DeliveryAttemptFailed)
+      }
+    }
+    const later = (ms: number): void => {
+      const now = Date.now()
+      jest.spyOn(Date, 'now').mockImplementation(() => now + ms)
+    }
+    const movedFor = (held: ReturnType<typeof job>): number => {
+      const [until] = (held.moveToDelayed as jest.Mock).mock.calls[0] as [number]
+      return until - Date.now()
+    }
+
+    it('holds its deliveries in the queue until the pause ends, without an attempt, a request or a read', async () => {
+      const { processor, attempts, require, breaker } = setup({ env: quick })
+      await pauseIt(processor)
+      const held = job()
+
+      await expect(processor.process(held, 'token')).rejects.toBeInstanceOf(DelayedError)
+
+      expect(breaker.pauseOf('w1')).not.toBeNull()
+      expect(movedFor(held)).toBeGreaterThan(59_000)
+      expect(movedFor(held)).toBeLessThanOrEqual(75_000)
+      expect(received).toHaveLength(2)
+      expect(require).toHaveBeenCalledTimes(2)
+      expect(attempts).toHaveLength(2)
+    })
+
+    it('tries one delivery when the pause ends, and sends again once it succeeds', async () => {
+      const { processor, breaker } = setup({ env: quick })
+      await pauseIt(processor)
+      answer = () => ({ status: 200 })
+      later(60_000)
+
+      await expect(processor.process(job())).resolves.toBe('delivered')
+
+      expect(breaker.pauseOf('w1')).toBeNull()
+      await expect(processor.process(job())).resolves.toBe('delivered')
+    })
+
+    it('stays paused when that delivery fails', async () => {
+      const { processor, breaker } = setup({ env: quick })
+      await pauseIt(processor)
+      later(60_000)
+
+      await expect(processor.process(job())).rejects.toBeInstanceOf(DeliveryAttemptFailed)
+      await expect(processor.process(job())).rejects.toBeInstanceOf(DelayedError)
+
+      expect(breaker.pauseOf('w1')?.consecutiveFailures).toBe(3)
+    })
+
+    it('resumes with a ping that succeeds', async () => {
+      const { processor, breaker } = setup({ env: quick })
+      await pauseIt(processor)
+      answer = () => ({ status: 200 })
+      const ping = job({
+        data: { deliveryId: 'd1', webhookId: 'w1', envelope: envelope({ event: 'ping', seq: 0 }) }
+      })
+
+      await expect(processor.process(ping)).resolves.toBe('delivered')
+
+      expect(breaker.pauseOf('w1')).toBeNull()
+    })
+
+    it('puts a delivery held longer than the limit in the dead letters, where a retry sends it', async () => {
+      const { processor, failUnqueued, metrics } = setup({ env: quick })
+      await pauseIt(processor)
+      const old = job({ timestamp: Date.now() - 3_600_001 })
+
+      await expect(processor.process(old, 'token')).resolves.toBe('dropped')
+
+      expect(failUnqueued).toHaveBeenCalledWith('d1', expect.stringContaining('paused'))
+      expect(old.moveToDelayed).not.toHaveBeenCalled()
+      expect(received).toHaveLength(2)
+      expect((await results(metrics))['dropped']).toBe(1)
+    })
+
+    it.each([
+      ['has no pending row to take its place', () => Promise.resolve(false)],
+      ['cannot be written to the dead letters', () => Promise.reject(new Error('down'))]
+    ])('keeps an old delivery in the queue when it %s', async (_case, write) => {
+      const { processor, failUnqueued } = setup({ env: quick })
+      await pauseIt(processor)
+      failUnqueued.mockImplementation(write)
+      const old = job({ timestamp: Date.now() - 3_600_001 })
+
+      await expect(processor.process(old, 'token')).rejects.toBeInstanceOf(DelayedError)
+
+      expect(old.moveToDelayed).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not hold a QR code past its life', async () => {
+      const { processor, failUnqueued } = setup({
+        env: quick,
+        webhooks: [webhook({ events: ['*', 'qr'] })]
+      })
+      await pauseIt(processor)
+      const stale = job({
+        data: {
+          deliveryId: 'd1',
+          webhookId: 'w1',
+          envelope: envelope({ event: 'qr', data: { qr: 'fresh-once' } })
+        }
+      })
+
+      await expect(processor.process(stale, 'token')).resolves.toBe('dropped')
+
+      expect(failUnqueued).toHaveBeenCalledWith('d1', expect.stringContaining('expired'))
+      expect(stale.moveToDelayed).not.toHaveBeenCalled()
+    })
+
+    it('forgets the pause of a webhook that no longer exists', async () => {
+      const { processor, breaker } = setup({
+        env: quick,
+        webhooks: [webhook(), webhook(), undefined]
+      })
+      await pauseIt(processor)
+      later(60_000)
+
+      await expect(processor.process(job())).resolves.toBe('dropped')
+
+      expect(breaker.pauseOf('w1')).toBeNull()
+    })
   })
 
   describe('the limit per webhook', () => {
@@ -312,6 +456,33 @@ describe('DeliveryProcessor', () => {
       await first
       expect(attempts).toHaveLength(1)
     })
+
+    it.each([
+      [1, 500],
+      [9, 500],
+      [10, 1000],
+      [11, 2000],
+      [40, 8000]
+    ])(
+      'waits longer in the queue the more a delivery was sent back (start %i: %i ms)',
+      async (attemptsStarted, base) => {
+        const { open, arrival } = hold()
+        const { processor } = setup({ env: limited })
+        const first = processor.process(job())
+        await arrival
+        const waiting = job({ attemptsStarted })
+        jest.spyOn(Math, 'random').mockReturnValue(0)
+        const before = Date.now()
+
+        await expect(processor.process(waiting, 'token')).rejects.toBeInstanceOf(DelayedError)
+
+        const [until] = (waiting.moveToDelayed as jest.Mock).mock.calls[0] as [number]
+        expect(until - before).toBeGreaterThanOrEqual(base)
+        expect(until - before).toBeLessThan(base + 200)
+        open()
+        await first
+      }
+    )
 
     it('lets as many deliveries through as the limit says, and defers the next', async () => {
       const { open, arrival } = hold()

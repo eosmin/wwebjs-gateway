@@ -410,6 +410,15 @@ export const envSchema = z
     WEBHOOK_MAX_CONCURRENT_PER_WEBHOOK: count(4, { min: 1 }).describe(
       'Deliveries of one webhook in flight at once; the next waits a moment in the queue. Keeps a receiver that never answers from taking every slot of WEBHOOK_WORKER_CONCURRENCY. Set it below that value, or it limits nothing'
     ),
+    WEBHOOK_BREAKER_THRESHOLD: count(20, { min: 0 }).describe(
+      'Failed delivery attempts in a row that pause a webhook: its deliveries then wait in the queue, without spending attempts, and one of them tries the webhook every WEBHOOK_BREAKER_COOLDOWN_MS. A success, a successful ping, POST /v1/webhooks/:id/resume or a change of the webhook ends the pause. 0 never pauses'
+    ),
+    WEBHOOK_BREAKER_COOLDOWN_MS: count(60000, { min: 1000, max: 3600000 }).describe(
+      'Milliseconds between two tries of a paused webhook'
+    ),
+    WEBHOOK_BREAKER_MAX_HOLD_MS: count(3600000, { min: 1000 }).describe(
+      'Milliseconds after it was queued that a delivery of a paused webhook stays in the queue; past it, it goes to the dead letters, where a retry sends it, so a webhook that stays down cannot fill Redis'
+    ),
     WEBHOOK_INLINE_MEDIA_MAX_BYTES: count(5242880).describe(
       'Largest media in bytes a webhook carries inline; larger media goes by URL'
     ),

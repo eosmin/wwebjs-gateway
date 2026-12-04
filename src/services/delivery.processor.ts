@@ -34,6 +34,7 @@ import {
   DeliveryJobData,
   type DeliveryOutcome
 } from './delivery-queue.service.js'
+import { type BreakerPass, WebhookBreaker } from './webhook-breaker.js'
 import { REDACTED_EVENTS, payloadOptions, shapeForWebhook } from './webhook-payload.js'
 import { WebhookService, receivesEvent } from './webhook.service.js'
 
@@ -47,7 +48,10 @@ export class DeliveryAttemptFailed extends Error {
 }
 
 // What the processor reads of a BullMQ job: the tests hand it exactly this
-export type DeliveryJob = Pick<Job, 'id' | 'data' | 'attemptsMade' | 'opts' | 'moveToDelayed'>
+export type DeliveryJob = Pick<
+  Job,
+  'id' | 'data' | 'attemptsMade' | 'attemptsStarted' | 'timestamp' | 'opts' | 'moveToDelayed'
+>
 
 const MIN_LOCK_MS = 30_000
 // The lock covers the address check (5 s), the request and the write of the row, and BullMQ renews
@@ -69,8 +73,15 @@ const RECORD_BUDGET_MS = 10_000
 const RECORD_ATTEMPTS_CLOSING = 3
 
 // A delivery that finds its webhook at the limit of deliveries in flight goes back to the queue for
-// this long (plus up to the same again, so the deferred ones do not return together)
+// this long (plus up to the same again, so the deferred ones do not return together). One sent back
+// more than DEFER_STEADY times belongs to a backlog the webhook will not clear soon: each further
+// wait doubles, up to DEFER_MAX_MS, so the backlog costs fewer round trips.
 const DEFER_MS = 500
+const DEFER_STEADY = 8
+const DEFER_MAX_MS = 8000
+// Added to the wait of a delivery of a paused webhook, as a share of the pause, so the held ones do
+// not return together
+const HOLD_JITTER = 0.25
 // A delivery that cannot read its webhook because Postgres is down waits this long (plus up to the
 // same again) and asks again, for as long as the outage lasts
 const DATABASE_DEFER_MS = 5000
@@ -87,6 +98,8 @@ const NO_CREDENTIAL = 'The event is stored without its credential and cannot be 
 const NOT_SUBSCRIBED = 'The webhook no longer receives this event'
 const NOT_COMPLETED = 'The delivery could not be completed'
 const EXPIRED_CREDENTIAL = 'The credential expired while the database was down'
+const EXPIRED_WHILE_PAUSED = 'The credential expired while the webhook was paused'
+const PAUSED_TOO_LONG = 'The webhook was paused for too long; retry the delivery once it answers'
 
 type SendOutcome =
   | { delivered: true; statusCode: number }
@@ -98,6 +111,14 @@ const isSuccess = (statusCode: number): boolean => statusCode >= 200 && statusCo
 function carriesRedactedCredential(event: string, data: unknown): boolean {
   if (!REDACTED_EVENTS.includes(event)) return false
   return typeof data === 'object' && data !== null && Object.values(data).includes(REDACTED)
+}
+
+// How long a delivery sent back by the limit waits, from how often it was sent back before. BullMQ
+// counts every start of a job, and only some of them were attempts.
+function deferDelayMs({ attemptsStarted, attemptsMade }: DeliveryJob): number {
+  const sentBack = Math.max(0, attemptsStarted - 1 - attemptsMade)
+  const doublings = Math.max(0, sentBack - DEFER_STEADY)
+  return Math.min(DEFER_MAX_MS, DEFER_MS * 2 ** doublings)
 }
 
 const isExpiredCredential = ({ event, timestamp }: DeliveryJobData['envelope']): boolean =>
@@ -134,7 +155,8 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
     @Inject(WebhookService) private readonly webhooks: WebhookService,
     @Inject(DeliveriesRepository) private readonly deliveries: DeliveriesRepository,
     @Inject(MetricsService) private readonly metrics: MetricsService,
-    @Inject(DeliveryQueueService) private readonly queue: DeliveryQueueService
+    @Inject(DeliveryQueueService) private readonly queue: DeliveryQueueService,
+    @Inject(WebhookBreaker) private readonly breaker: WebhookBreaker
   ) {}
 
   onModuleInit(): void {
@@ -186,16 +208,22 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
     const { webhookId } = parsed.data
     if (this.dropAbandoned(job, parsed.data.deliveryId)) return 'dropped'
 
+    // The breaker and the limit come first, so a job sent back costs no read of the database
+    const ping = parsed.data.envelope.event === PING_EVENT
+    const admission = this.breaker.admit(webhookId, { ping })
+    if (!('pass' in admission)) return this.hold(job, token, parsed.data, admission.retryInMs)
+    const { pass } = admission
     // A webhook that does not answer holds each of its requests for WEBHOOK_TIMEOUT_MS: without a
-    // limit, its deliveries would take every slot of the worker and the other webhooks would wait.
-    // The check comes first, so a deferred job costs no read of the database on each pass.
+    // limit, its deliveries would take every slot of the worker and the other webhooks would wait
     if (!this.acquire(webhookId)) {
-      await this.moveBack(job, token, () => DEFER_MS + Math.random() * DEFER_MS)
+      pass.release()
+      const base = deferDelayMs(job)
+      await this.moveBack(job, token, () => base + Math.random() * base)
       // BullMQ leaves the job in the delayed set, and the attempt does not count
       throw new DelayedError()
     }
     try {
-      return await this.attempt(job, parsed.data)
+      return await this.attempt(job, parsed.data, pass)
     } catch (error: unknown) {
       // Nothing was sent and the receiver is not at fault: an attempt spent on our own database
       // would turn an outage into dead letters. Only the read of the webhook throws this far, since
@@ -210,7 +238,40 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
       await this.deferForDatabase(job, token)
       throw new DelayedError()
     } finally {
+      pass.release()
       this.release(webhookId)
+    }
+  }
+
+  // A delivery of a paused webhook waits in the queue, without spending an attempt. One that has
+  // waited past WEBHOOK_BREAKER_MAX_HOLD_MS goes to the dead letters, but only when its row takes its
+  // place: a job whose row is missing or cannot be written is the only copy of the event, and stays.
+  private async hold(
+    job: DeliveryJob,
+    token: string | undefined,
+    { deliveryId, envelope }: DeliveryJobData,
+    retryInMs: number
+  ): Promise<DeliveryOutcome> {
+    if (isExpiredCredential(envelope)) {
+      await this.giveUp(deliveryId, EXPIRED_WHILE_PAUSED)
+      return 'dropped'
+    }
+    const tooOld = Date.now() - job.timestamp > this.config.WEBHOOK_BREAKER_MAX_HOLD_MS
+    if (tooOld && (await this.deadLetter(deliveryId, PAUSED_TOO_LONG))) return 'dropped'
+    const jitter = this.config.WEBHOOK_BREAKER_COOLDOWN_MS * HOLD_JITTER
+    await this.moveBack(job, token, () => retryInMs + Math.random() * jitter)
+    throw new DelayedError()
+  }
+
+  // True once the pending row of the delivery is a dead letter
+  private async deadLetter(deliveryId: string, reason: string): Promise<boolean> {
+    try {
+      const moved = await this.deliveries.failUnqueued(deliveryId, reason)
+      if (moved) this.drop(deliveryId, reason.toLowerCase())
+      return moved
+    } catch (error: unknown) {
+      this.logger.error(`Delivery ${deliveryId} could not be marked failed: ${errorKind(error)}`)
+      return false
     }
   }
 
@@ -243,12 +304,17 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
     })
   }
 
-  private async attempt(job: DeliveryJob, data: DeliveryJobData): Promise<DeliveryOutcome> {
+  private async attempt(
+    job: DeliveryJob,
+    data: DeliveryJobData,
+    pass: BreakerPass
+  ): Promise<DeliveryOutcome> {
     const { deliveryId, webhookId, envelope } = data
     const webhook = await this.readWebhook(webhookId)
     // The database answers: the next outage is logged at once
     this.databaseDown.reset()
     if (webhook === undefined) {
+      this.breaker.reset(webhookId)
       this.drop(deliveryId, 'its webhook no longer exists')
       return 'dropped'
     }
@@ -284,11 +350,13 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
     const last = job.attemptsMade + 1 >= (job.opts.attempts ?? 1)
     const outcome = await this.send(webhook, deliveryId, envelope)
     if (outcome.delivered) {
+      pass.succeeded()
       // The receiver has it: a row that cannot be written must not make the job run again
       await this.record(deliveryId, { status: 'success', statusCode: outcome.statusCode })
       this.metrics.metrics.webhookDeliveries.inc({ result: 'success' })
       return 'delivered'
     }
+    pass.failed()
     await this.record(
       deliveryId,
       { status: last ? 'failed' : 'pending', statusCode: outcome.statusCode, error: outcome.error },

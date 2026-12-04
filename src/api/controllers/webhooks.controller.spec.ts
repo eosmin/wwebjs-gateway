@@ -15,6 +15,7 @@ const EXPECTED: Record<string, { scope: string; wwebjs: string[]; gateway: boole
   'webhooks.get': { scope: 'webhooks', wwebjs: [], gateway: true },
   'webhooks.update': { scope: 'webhooks', wwebjs: [], gateway: true },
   'webhooks.delete': { scope: 'webhooks', wwebjs: [], gateway: true },
+  'webhooks.resume': { scope: 'webhooks', wwebjs: [], gateway: true },
   'webhooks.rotateSecret': { scope: 'webhooks', wwebjs: [], gateway: true },
   'webhooks.test': { scope: 'webhooks', wwebjs: [], gateway: true },
   'webhooks.listDeliveries': { scope: 'webhooks', wwebjs: [], gateway: true },
@@ -52,7 +53,8 @@ describe('WebhooksController access', () => {
       requireFor: jest.fn(() => Promise.resolve({ id: ID, sessionId: 'main', events: ['*'] })),
       update: jest.fn(() => Promise.resolve({})),
       delete: jest.fn(() => Promise.resolve()),
-      rotateSecret: jest.fn(() => Promise.resolve({}))
+      rotateSecret: jest.fn(() => Promise.resolve({})),
+      resume: jest.fn(() => Promise.resolve({}))
     }
     const deliveries = {
       test: jest.fn(() => Promise.resolve({})),
@@ -98,6 +100,7 @@ describe('WebhooksController access', () => {
       controller.get(sessionKey, params),
       controller.update(sessionKey, params, { enabled: false }),
       controller.delete(sessionKey, params),
+      controller.resume(sessionKey, params),
       controller.rotateSecret(sessionKey, params),
       controller.test(sessionKey, params, {}),
       controller.listDeliveries(sessionKey, params, { limit: 10 }),
@@ -111,6 +114,7 @@ describe('WebhooksController access', () => {
     expect(webhooks.update).not.toHaveBeenCalled()
     expect(webhooks.delete).not.toHaveBeenCalled()
     expect(webhooks.rotateSecret).not.toHaveBeenCalled()
+    expect(webhooks.resume).not.toHaveBeenCalled()
     expect(deliveries.test).not.toHaveBeenCalled()
     expect(deliveries.list).not.toHaveBeenCalled()
     expect(deliveries.retry).not.toHaveBeenCalled()
