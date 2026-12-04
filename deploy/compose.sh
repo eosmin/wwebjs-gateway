@@ -15,7 +15,7 @@ fi
 # The file is the source of truth: Compose would let a variable of the shell win over it, and one of
 # the shell would move the stack to another project, with other volumes
 unset PUBLIC_BASE_URL ADMIN_API_KEY METRICS_TOKEN POSTGRES_PASSWORD REDIS_PASSWORD REDIS_MAXMEMORY \
-  API_PORT DATA_MIN_FREE_MB COMPOSE_PROJECT_NAME
+  API_PORT DATA_MIN_FREE_MB COMPOSE_PROJECT_NAME GATEWAY_EDGE_BRIDGE GATEWAY_BACKEND_BRIDGE
 # API_PORT and DATA_MIN_FREE_MB are read from the file. Another project than the one the file names is
 # asked for on purpose (the drill of CI does)
 project=()
