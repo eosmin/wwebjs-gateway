@@ -172,7 +172,7 @@ export class MessagesController {
     description:
       'Where a send is: `queued`, `active`, `sent` (with the message) or `failed` (with the error). A job is kept for a few days after it ends.',
     socket: { command: 'message.sendJob' },
-    errors: [...ROUTE, 'NOT_FOUND'],
+    errors: [...ROUTE, 'NOT_FOUND', 'QUEUE_UNAVAILABLE'],
     examples: {
       request: null,
       response: { jobId: 'idem-3f2a', status: 'sent', message: MESSAGE_EXAMPLE }

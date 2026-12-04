@@ -62,7 +62,7 @@ const FAILED_KEPT_SECONDS = 86400
 // manual retry sends, and it has no file.
 const INLINE_FAILED_KEPT_SECONDS = 3600
 // A QR or a pairing code in a finished job is a credential for about a minute: it is not kept for a day
-const CREDENTIAL_KEPT_SECONDS = 300
+export const CREDENTIAL_KEPT_SECONDS = 300
 
 // What the queue still holds of a delivery: a job that will run (or runs), one that finished
 // having sent it (`delivered`), one that finished without sending or without saying (`completed`),

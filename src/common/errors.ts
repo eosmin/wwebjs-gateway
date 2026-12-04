@@ -124,7 +124,7 @@ export const ERROR_DEFINITIONS = {
   QUEUE_UNAVAILABLE: {
     status: HttpStatus.SERVICE_UNAVAILABLE,
     meaning:
-      'A queue (Redis) cannot be reached. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.'
+      'Redis, which holds the queues, cannot be reached or does not answer. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.'
   },
   DATABASE_UNAVAILABLE: {
     status: HttpStatus.SERVICE_UNAVAILABLE,

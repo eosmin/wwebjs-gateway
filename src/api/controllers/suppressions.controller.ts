@@ -82,7 +82,13 @@ export class SuppressionsController {
     summary: 'Stop sending to a chat',
     description:
       'Puts a chat on the suppression list: every later send to it is rejected with `RECIPIENT_SUPPRESSED`, replies included. `chatId` is a WhatsApp id, or a phone number that is turned into the id the sends use (it needs the session to be ready, unless the number was looked up lately, and counts as a number look-up). The id to suppress is the `chatId` of the incoming messages of that contact. Adding a chat that is already listed answers `created: false` and changes nothing; a new entry publishes `chat_suppressed`.',
-    errors: [...ON_SESSION, 'SESSION_NOT_READY', 'NUMBER_NOT_ON_WHATSAPP', 'POLICY_BLOCKED'],
+    errors: [
+      ...ON_SESSION,
+      'SESSION_NOT_READY',
+      'NUMBER_NOT_ON_WHATSAPP',
+      'POLICY_BLOCKED',
+      'QUEUE_UNAVAILABLE'
+    ],
     examples: {
       request: { chatId: '5215500000001', note: 'asked by phone' },
       response: {

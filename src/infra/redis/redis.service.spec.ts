@@ -83,6 +83,40 @@ describe('RedisService', () => {
     // quit() waits out its 2 s bound here, so the default 5 s timeout would leave little margin
   }, 15_000)
 
+  // BullMQ duplicates the connection a worker is given, for its blocking commands, and a worker closed
+  // by force can reconnect that duplicate afterwards: it would retry for ever and keep the process up
+  it('closes the connections duplicated from its own at shutdown, also theirs', async () => {
+    const service = create()
+    const copy = service.client.duplicate()
+    const copyOfCopy = copy.duplicate()
+    clients.push(copy, copyOfCopy)
+    const disconnects = [copy, copyOfCopy].map(connection => jest.spyOn(connection, 'disconnect'))
+
+    await service.onApplicationShutdown()
+
+    for (const disconnect of disconnects) expect(disconnect).toHaveBeenCalled()
+  }, 15_000)
+
+  it('listens to the errors of a duplicate, so ioredis never prints them itself', () => {
+    const service = create()
+    const copy = service.client.duplicate()
+    clients.push(copy)
+
+    expect(copy.listenerCount('error')).toBeGreaterThan(0)
+  })
+
+  it('does not ask a duplicate that already ended to quit', async () => {
+    const service = create()
+    const copy = service.client.duplicate()
+    clients.push(copy)
+    Object.defineProperty(copy, 'status', { value: 'end' })
+    const quit = jest.spyOn(copy, 'quit')
+
+    await service.onApplicationShutdown()
+
+    expect(quit).not.toHaveBeenCalled()
+  }, 15_000)
+
   it('disconnects every connection even when quit fails', async () => {
     const service = create()
     const extra = service.createConnection()

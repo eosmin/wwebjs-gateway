@@ -45,10 +45,14 @@ const unusedPort = async (): Promise<number> => {
 // The classification of database errors has its own spec; here only what the processor does with it
 jest.mock('../database/db-errors.js', () => {
   // The real classifier for everything the fake name does not cover
-  const actual = jest.requireActual<{ isRetrySafeDbError(error: unknown): boolean }>(
-    '../database/db-errors.js'
-  )
+  const actual = jest.requireActual<{
+    isRetrySafeDbError(error: unknown): boolean
+    isDatabaseUnavailable(error: unknown): boolean
+  }>('../database/db-errors.js')
   return {
+    isDatabaseUnavailable: (error: unknown) =>
+      (error instanceof Error && error.name === 'DatabaseDownError') ||
+      actual.isDatabaseUnavailable(error),
     isRetrySafeDbError: (error: unknown) =>
       (error instanceof Error && error.name === 'TransientDatabaseError') ||
       actual.isRetrySafeDbError(error)
@@ -512,6 +516,41 @@ describe('DeliveryProcessor', () => {
       expect(recordAttempt).not.toHaveBeenCalled()
       expect(attempts).toEqual([])
       expect(await results(metrics)).toEqual({ dropped: 1 })
+    })
+
+    it('waits for a database that is down instead of spending an attempt on it', async () => {
+      const { processor, require, recordAttempt, failUnqueued } = setup()
+      require.mockRejectedValueOnce(Object.assign(new Error('down'), { name: 'DatabaseDownError' }))
+      const waiting = job({ attemptsMade: 2 })
+
+      await expect(processor.process(waiting, 'token-1')).rejects.toBeInstanceOf(DelayedError)
+
+      const [until, token] = (waiting.moveToDelayed as jest.Mock).mock.calls[0] as [number, string]
+      expect(until - Date.now()).toBeGreaterThan(4000)
+      expect(token).toBe('token-1')
+      expect(received).toHaveLength(0)
+      expect(recordAttempt).not.toHaveBeenCalled()
+      expect(failUnqueued).not.toHaveBeenCalled()
+      // The slot of the webhook was given back: the next pass is not deferred for being at the limit
+      await expect(processor.process(job())).resolves.toBe('delivered')
+    })
+
+    it('gives up a qr or a code that expired while the database was down', async () => {
+      const { processor, require, failUnqueued } = setup()
+      require.mockRejectedValueOnce(Object.assign(new Error('down'), { name: 'DatabaseDownError' }))
+      const expired = job({
+        data: {
+          deliveryId: 'd1',
+          webhookId: 'w1',
+          envelope: { ...envelope(), event: 'qr', timestamp: '2026-01-01T00:00:00.000Z' }
+        }
+      })
+
+      await expect(processor.process(expired)).resolves.toBe('dropped')
+
+      expect(expired.moveToDelayed).not.toHaveBeenCalled()
+      expect(failUnqueued).toHaveBeenCalledWith('d1', expect.stringContaining('credential'))
+      expect(received).toHaveLength(0)
     })
 
     it('fails the read of the webhook so BullMQ retries it', async () => {

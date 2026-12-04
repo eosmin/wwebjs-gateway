@@ -120,6 +120,12 @@ export function describeException(exception: unknown, hideInternal: boolean): De
   }
 }
 
+// The Retry-After of an error response, for the filter and for whatever answers before it
+export function retryAfterSecondsOf(exception: unknown, code: ErrorCode): number | undefined {
+  if (exception instanceof ServiceBusyError) return exception.retryAfterSeconds
+  return code === ErrorCode.DATABASE_UNAVAILABLE ? DATABASE_RETRY_AFTER_SECONDS : undefined
+}
+
 // Where a response broke its schema: the paths and issue codes, never the values (they are personal data)
 function failedSchemaFields(exception: unknown): string | undefined {
   if (!(exception instanceof ZodSerializationException)) return undefined
@@ -157,11 +163,8 @@ export class AllExceptionsFilter implements ExceptionFilter {
     }
     const body: ErrorBody = { error: { ...error, requestId: request.id } }
     void reply.header(REQUEST_ID_HEADER, request.id)
-    if (exception instanceof ServiceBusyError) {
-      void reply.header('retry-after', String(exception.retryAfterSeconds))
-    } else if (error.code === ErrorCode.DATABASE_UNAVAILABLE) {
-      void reply.header('retry-after', String(DATABASE_RETRY_AFTER_SECONDS))
-    }
+    const retryAfter = retryAfterSecondsOf(exception, error.code)
+    if (retryAfter !== undefined) void reply.header('retry-after', String(retryAfter))
     void reply.status(status).send(body)
   }
 }
