@@ -1,9 +1,7 @@
-import type { BlockList } from 'node:net'
-
 import { Inject, Injectable, Logger } from '@nestjs/common'
 
 import { UnauthorizedError, ForbiddenError } from '../common/errors.js'
-import { buildCidrList, ipInList } from '../common/lib/cidr.js'
+import { type AddressList, buildCidrList, ipInList } from '../common/lib/cidr.js'
 import { safeEqual, sha256Hex } from '../common/lib/crypto.js'
 import { type Principal, adminPrincipal, keyPrincipal } from '../common/principal.js'
 import { APP_CONFIG } from '../config/config.module.js'
@@ -19,7 +17,7 @@ const LAST_USED_INTERVAL_MS = 60_000
 interface CachedKey {
   row: ApiKey
   // Built once per row, not per request; null when the key has no allowlist
-  cidrs: BlockList | null
+  cidrs: AddressList | null
   cachedUntil: number
 }
 

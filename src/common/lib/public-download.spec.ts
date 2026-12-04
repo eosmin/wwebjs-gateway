@@ -1,5 +1,10 @@
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import type { AddressInfo } from 'node:net'
+import http, {
+  createServer,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse
+} from 'node:http'
+import { createServer as createRawServer, type AddressInfo } from 'node:net'
 
 import { UnprocessableError, ValidationError } from '../errors.js'
 
@@ -8,6 +13,21 @@ import { downloadPublicFile, pinnedLookup, type DownloadOptions } from './public
 const LOOPBACK = '127.0.0.1'
 
 type Handler = (request: IncomingMessage, response: ServerResponse) => void
+
+// A 101 that nobody asked for: Node hands it to no response callback and reports no error
+async function switchingProtocols(): Promise<{ port: number; close: () => Promise<void> }> {
+  const server = createRawServer(socket => {
+    socket.once('data', () => {
+      socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n')
+    })
+    socket.on('error', () => undefined)
+  })
+  await new Promise<void>(resolve => server.listen(0, LOOPBACK, resolve))
+  return {
+    port: (server.address() as AddressInfo).port,
+    close: () => new Promise<void>(resolve => server.close(() => resolve()))
+  }
+}
 
 describe('downloadPublicFile', () => {
   let server: Server
@@ -64,6 +84,56 @@ describe('downloadPublicFile', () => {
     await downloadPublicFile(`http://media.test:${port}/`, options())
 
     expect(hosts).toEqual([`media.test:${port}`])
+  })
+
+  it('opens a new connection for each request, so a pooled socket cannot bypass the check', async () => {
+    handler = (_request, response) => response.end('ok')
+    const url = `http://pooled.test:${port}/`
+    await downloadPublicFile(url, options())
+    // Nothing listens on the IPv6 loopback: a new connection to it fails without leaving the machine
+    const moved = {
+      privateHostAllowlist: [],
+      allowPrivate: true,
+      resolve: () => Promise.resolve(['::1'])
+    }
+
+    await expect(
+      downloadPublicFile(url, options({ policy: moved, timeoutMs: 300 }))
+    ).rejects.toBeInstanceOf(UnprocessableError)
+    expect(hosts).toHaveLength(1)
+  })
+
+  it('goes to the checked address even when the process is configured with a proxy', async () => {
+    handler = (_request, response) => response.end('direct')
+    const proxy = createServer((_request, response) => response.end('proxied'))
+    await new Promise<void>(resolve => proxy.listen(0, LOOPBACK, resolve))
+    const original = http.globalAgent
+    const throughProxy = new http.Agent({
+      proxyEnv: { HTTP_PROXY: `http://${LOOPBACK}:${(proxy.address() as AddressInfo).port}` }
+    })
+    http.globalAgent = throughProxy
+    try {
+      const file = await downloadPublicFile(`http://media.test:${port}/`, options())
+
+      expect(file.data.toString()).toBe('direct')
+    } finally {
+      http.globalAgent = original
+      throughProxy.destroy()
+      proxy.closeAllConnections()
+      await new Promise<void>(resolve => proxy.close(() => resolve()))
+    }
+  })
+
+  // A hang would keep a turn of the download semaphore, which every session shares
+  it('fails, and does not hang, when the server switches protocols', async () => {
+    const raw = await switchingProtocols()
+    try {
+      await expect(
+        downloadPublicFile(`http://media.test:${raw.port}/`, options({ timeoutMs: 500 }))
+      ).rejects.toBeInstanceOf(UnprocessableError)
+    } finally {
+      await raw.close()
+    }
   })
 
   it('refuses a name that resolves to a private address, before connecting', async () => {
