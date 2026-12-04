@@ -6,7 +6,7 @@ import { Queue, Worker } from 'bullmq'
 import { parseEnv } from '../../src/config/env.schema.js'
 import { closeQueue, closeWorker } from '../../src/infra/redis/bullmq-close.js'
 import type { RedisService } from '../../src/infra/redis/redis.service.js'
-import { type ChaosGateway, bootGateway, gatewayEnv } from '../helpers/chaos-app.js'
+import { ADMIN, type ChaosGateway, PEER, bootGateway, gatewayEnv } from '../helpers/chaos-app.js'
 import {
   type ChaosContainer,
   eventually,
@@ -220,6 +220,21 @@ describe('Redis restart under the queues (chaos)', () => {
     }
     const statusOf = async (path: string): Promise<number> =>
       (await running().call('GET', path, undefined, {})).statusCode
+    // Fails instead of hanging when a call does not answer
+    const within = async <T>(ms: number, call: Promise<T>): Promise<T> => {
+      let timer: NodeJS.Timeout | undefined
+      const late = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`no answer within ${ms} ms of a frozen Redis`)),
+          ms
+        )
+      })
+      try {
+        return await Promise.race([call, late])
+      } finally {
+        clearTimeout(timer)
+      }
+    }
     const sentTimes = (body: string): number =>
       running()
         .client()
@@ -303,6 +318,79 @@ describe('Redis restart under the queues (chaos)', () => {
       for (const { body } of messages) expect(sentTimes(body)).toBe(1)
     }, 120_000)
 
+    // The request path against a Redis that is frozen, not down: the connection still looks ready, so
+    // nothing refuses up front and only a bound on each command ends the wait
+    describe('while Redis is frozen', () => {
+      const BOUND_MS = 10_000
+
+      const answered = async (
+        call: Promise<Awaited<ReturnType<ChaosGateway['send']>>>
+      ): Promise<{ status: number; code: string | undefined; queued: unknown }> => {
+        const response = await within(BOUND_MS, call)
+        const body = response.json<{ error?: { code?: string; details?: { queued?: unknown } } }>()
+        return {
+          status: response.statusCode,
+          code: body.error?.code,
+          queued: body.error?.details?.queued
+        }
+      }
+
+      const frozen = async <T>(work: () => Promise<T>): Promise<T> => {
+        await redis.pause()
+        try {
+          return await work()
+        } finally {
+          await redis.unpause()
+        }
+      }
+
+      it.each([
+        ['to a phone number', PEER],
+        ['to a WhatsApp id', `${PEER}@c.us`]
+      ])(
+        'ends a send %s with 503 and sends the key once after the thaw',
+        async (_name, to) => {
+          const body = `frozen-${randomUUID()}`
+          const key = `frozen-${randomUUID()}`
+          const send = (): ReturnType<ChaosGateway['call']> =>
+            running().call(
+              'POST',
+              `/v1/sessions/${running().sessionId}/messages`,
+              { to, type: 'text', body },
+              { ...ADMIN, 'idempotency-key': key }
+            )
+
+          const refused = await frozen(() => answered(send()))
+
+          expect(refused.status).toBe(503)
+          await eventually(async () => (await send()).statusCode === 201, {
+            what: 'the key to be accepted after the thaw'
+          })
+          expect(sentTimes(body)).toBe(1)
+        },
+        60_000
+      )
+
+      it('ends the read of a send job with 503, queued unknown', async () => {
+        const sent = await running().send(`job-${randomUUID()}`, `job-${randomUUID()}`)
+        const { jobId } = sent.json<{ jobId: string }>()
+
+        const refused = await frozen(() =>
+          answered(running().call('GET', `/v1/sessions/${running().sessionId}/send-jobs/${jobId}`))
+        )
+
+        expect(refused).toEqual({ status: 503, code: 'QUEUE_UNAVAILABLE', queued: 'unknown' })
+      }, 60_000)
+
+      it('ends a number look-up with 503', async () => {
+        const refused = await frozen(() =>
+          answered(running().call('GET', `/v1/sessions/${running().sessionId}/numbers/${PEER}`))
+        )
+
+        expect(refused).toMatchObject({ status: 503, code: 'QUEUE_UNAVAILABLE' })
+      }, 60_000)
+    })
+
     it('answers a repeated key with the first result after the restart', async () => {
       const key = `replay-${randomUUID()}`
       const first = await running().send('replayed', key)
@@ -318,5 +406,28 @@ describe('Redis restart under the queues (chaos)', () => {
       )
       expect(sentTimes('replayed')).toBe(1)
     }, 60_000)
+
+    // Last: it deletes the session the tests above send through, which by now has a send queue
+    it('ends the delete of a session while Redis is frozen', async () => {
+      const { sessionId } = running()
+      expect((await running().send(`before-delete-${randomUUID()}`)).statusCode).toBe(201)
+
+      await redis.pause()
+      let answer: Awaited<ReturnType<ChaosGateway['call']>>
+      try {
+        // The close of the send worker has its own bound (15 s), then the discard of the queue and the
+        // policy state: far below the HTTP backstop, which is all that ended it before
+        answer = await within(45_000, running().call('DELETE', `/v1/sessions/${sessionId}`))
+      } finally {
+        await redis.unpause()
+      }
+
+      // The state of the policy could not be dropped in time and the caller is told; the session is gone
+      expect({
+        status: answer.statusCode,
+        code: answer.json<{ error?: { code?: string } }>().error?.code
+      }).toEqual({ status: 504, code: 'WHATSAPP_TIMEOUT' })
+      expect((await running().call('GET', `/v1/sessions/${sessionId}`)).statusCode).toBe(404)
+    }, 90_000)
   })
 })

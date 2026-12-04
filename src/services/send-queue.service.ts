@@ -195,8 +195,11 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
   // The same refusal for a read of a job: it says nothing about whether a send was queued, because
   // the job may be in Redis already (a caller that read "not queued" could send it again)
   private assertReadable(): void {
-    if (this.redis.client.status === 'ready') return
-    throw new ServiceBusyError(
+    if (this.redis.client.status !== 'ready') throw this.unreadable()
+  }
+
+  private unreadable(): ServiceBusyError {
+    return new ServiceBusyError(
       'QUEUE_UNAVAILABLE',
       this.retryAfterSeconds(this.config.SEND_ENQUEUE_TIMEOUT_MS),
       false,
@@ -313,6 +316,20 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
   async status(sessionId: string, jobId: string): Promise<SendJobStatus> {
     this.sessions.status(sessionId)
     this.assertReadable()
+    // A frozen Redis looks ready and answers nothing: the read ends here, not at the HTTP backstop
+    try {
+      return await withTimeout(
+        this.readStatus(sessionId, jobId),
+        this.config.SEND_ENQUEUE_TIMEOUT_MS,
+        'send job read'
+      )
+    } catch (error: unknown) {
+      if (error instanceof WhatsAppError) throw this.unreadable()
+      throw error
+    }
+  }
+
+  private async readStatus(sessionId: string, jobId: string): Promise<SendJobStatus> {
     const lane = await this.lane(sessionId)
     // The state first: a job read before it completes would come back without its result
     const state = await lane.queue.getJobState(jobId)
@@ -495,10 +512,16 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     const lane = await pending.catch(() => undefined)
     if (lane) await this.closeLane(lane)
     const queue = new Queue(sendQueueName(sessionId), { connection: this.redis.client })
+    // Bounded, because the caller of the delete waits for this. A late obliterate still runs when Redis
+    // answers again; a failed one leaves the jobs, and must not keep the policy state from being dropped
     try {
-      await queue.obliterate({ force: true })
+      await withTimeout(queue.obliterate({ force: true }), CLOSE_TIMEOUT_MS, 'send queue discard')
+    } catch (error: unknown) {
+      this.logger.error(
+        `[${sessionId}] The send queue of the deleted session was not discarded: ${toErrorBody(error).code}`
+      )
     } finally {
-      await queue.close()
+      await closeQueue(queue, this.redis.client, 'send queue close')
     }
     this.metrics.metrics.sendQueueDepth.remove({ session: sessionId })
   }

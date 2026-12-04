@@ -133,4 +133,38 @@ describe('RecipientResolverService', () => {
 
     await expect(service.resolve('s', 'hello')).rejects.toBeInstanceOf(ValidationError)
   })
+
+  describe('against a Redis that does not answer', () => {
+    beforeEach(() => jest.useFakeTimers())
+    afterEach(() => jest.useRealTimers())
+
+    const never = <T>(): Promise<T> => new Promise<T>(() => undefined)
+
+    it('refuses with QUEUE_UNAVAILABLE, nothing queued, when the cache cannot be read', async () => {
+      const { service, redis, getNumberId } = build({ registered: '5215500000001@c.us' })
+      redis.client.get.mockImplementation(() => never())
+
+      const refused = expect(service.resolve('s', '525500000001')).rejects.toMatchObject({
+        code: 'QUEUE_UNAVAILABLE',
+        nothingQueued: true,
+        details: { queued: false }
+      })
+      await jest.advanceTimersByTimeAsync(2000)
+
+      await refused
+      expect(getNumberId).not.toHaveBeenCalled()
+    })
+
+    it('answers the look-up it already paid for when the cache cannot be written', async () => {
+      const { service, redis } = build({ registered: '5215500000001@c.us' })
+      redis.client.set.mockImplementation(() => never())
+
+      const resolved = expect(service.resolve('s', '525500000001')).resolves.toBe(
+        '5215500000001@c.us'
+      )
+      await jest.advanceTimersByTimeAsync(2000)
+
+      await resolved
+    })
+  })
 })

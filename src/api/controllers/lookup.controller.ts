@@ -37,7 +37,7 @@ export class LookupController {
     description:
       'Answers 200 with `registered: false` for a number without an account (WhatsApp Web can wrongly answer "no" while it is busy, so ask again later before treating it as final). A registered number carries its WhatsApp id, its country calling code and its formatted form. The answer is cached (an hour when registered, five minutes when not), and a look-up that is not cached counts against `LOOKUPS_PER_DAY`: past it the answer is `422 POLICY_BLOCKED`.',
     socket: { command: 'number.lookup' },
-    errors: [...ON_SESSION, 'POLICY_BLOCKED'],
+    errors: [...ON_SESSION, 'POLICY_BLOCKED', 'QUEUE_UNAVAILABLE'],
     examples: {
       request: null,
       response: {
