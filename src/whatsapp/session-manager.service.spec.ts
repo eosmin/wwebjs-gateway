@@ -2939,6 +2939,32 @@ describe('SessionManager and what a deleted session leaves in Redis', () => {
       .mockRejectedValueOnce(new Error('redis is frozen'))
       .mockResolvedValue(undefined)
 
+  // Closing the send lane can still publish (a queued job that fails), which writes `seq` and the
+  // replay stream again, and counts in memory
+  it('deletes the keys and forgets the count after the listeners have discarded', async () => {
+    const built = build()
+    built.sessions.seed({ id: ID, status: 'stopped' })
+    const order: string[] = []
+    built.manager.onDiscard(() => {
+      order.push('listener')
+      return Promise.resolve()
+    })
+    built.redis.del.mockImplementation(() => {
+      order.push('del')
+      return Promise.resolve(1)
+    })
+    built.pipeline.forget.mockImplementation(() => {
+      order.push('forget')
+    })
+
+    await built.manager.remove(ID)
+    expect(order.slice(-3)).toEqual(['listener', 'del', 'forget'])
+
+    order.length = 0
+    await built.manager.create(ID)
+    expect(order).toEqual(['listener', 'del', 'forget'])
+  })
+
   it('retries the discard until it works, then stops', async () => {
     const listener = failingOnce()
     await deleted(listener)
@@ -3209,17 +3235,25 @@ describe('SessionManager and a status that could not be saved', () => {
 })
 
 describe('SessionManager and a quarantine that expires while the gateway runs', () => {
-  it('removes it without waiting for a restart', async () => {
+  const SIX_HOURS = 6 * 3_600_000
+
+  // The interval is called by hand: six hours of fake time would run every other timer too
+  it('removes it without waiting for a restart, until the shutdown', async () => {
+    const every = jest.spyOn(global, 'setInterval')
+    const cleared = jest.spyOn(global, 'clearInterval')
     const built = build()
     built.manager.onApplicationBootstrap()
     await flush()
+    const at = every.mock.calls.findIndex(([, delay]) => delay === SIX_HOURS)
+    const purge = every.mock.calls[at]?.[0]
     const old = join(dataPath, '.quarantine', `removed-session-${ID}-1000000000`)
     mkdirSync(old, { recursive: true })
 
-    await jest.advanceTimersByTimeAsync(6 * 3_600_000)
+    purge?.()
 
     await until(() => !existsSync(old))
     await built.manager.beforeApplicationShutdown()
+    expect(cleared).toHaveBeenCalledWith(every.mock.results[at]?.value)
   })
 })
 

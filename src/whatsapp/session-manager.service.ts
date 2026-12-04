@@ -341,7 +341,6 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
       this.statuses.delete(id)
       if (this.builds.delete(id)) this.refreshBuildGauge()
       this.refreshGauge()
-      this.pipeline.forget(id)
       this.saved(id)
       await this.discardAfterDelete(id, 1)
       await this.notifyRemoved(id)
@@ -1166,13 +1165,16 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
   // (the send queue and the policy state). Every part is tried; the first failure is thrown.
   private async discardLeftovers(id: string): Promise<void> {
     let failure: { error: unknown } | undefined
-    for (const discard of [() => this.deleteRedisKeys(id), ...this.discardListeners]) {
+    // The keys go last: closing a send lane can still publish for the id, which writes them again
+    for (const discard of [...this.discardListeners, () => this.deleteRedisKeys(id)]) {
       try {
         await discard(id)
       } catch (error: unknown) {
         failure ??= { error }
       }
     }
+    // And the count of `seq` in memory, which such a publish would have kept alive
+    this.pipeline.forget(id)
     if (failure !== undefined) throw failure.error
   }
 
