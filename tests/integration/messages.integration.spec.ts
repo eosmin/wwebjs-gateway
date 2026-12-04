@@ -729,7 +729,7 @@ describe('messages API (integration)', () => {
       expect(edited.json()).toMatchObject({ body: 'nuevo' })
     })
 
-    it('serves a document inline with its own content type, sandboxed and not sniffed', async () => {
+    it('hands a PDF over as a download with its own content type, sandboxed and not sniffed', async () => {
       client().script('downloadMedia', () => ({
         mimetype: 'application/pdf',
         data: Buffer.from('%PDF-1.7').toString('base64'),
@@ -740,7 +740,7 @@ describe('messages API (integration)', () => {
 
       expect(response.statusCode).toBe(200)
       expect(response.headers['content-type']).toBe('application/pdf')
-      expect(response.headers['content-disposition']).toBe('inline; filename="a _b_.pdf"')
+      expect(response.headers['content-disposition']).toBe('attachment; filename="a _b_.pdf"')
       expect(response.headers['x-content-type-options']).toBe('nosniff')
       expect(response.headers['cache-control']).toBe('private, no-store')
       expect(response.headers['content-security-policy']).toBe("sandbox; default-src 'none'")
@@ -765,13 +765,13 @@ describe('messages API (integration)', () => {
     // H-LIVE-08: the type of a voice note arrives with its codec, and what the sender writes after the
     // bare type never decides how the response is served nor reaches its headers
     it.each([
-      ['audio/ogg; codecs=opus', 'audio/ogg'],
-      ['Image/JPEG', 'image/jpeg'],
-      ['image/jpeg; charset=utf-8', 'image/jpeg']
-    ])('serves %j inline as the bare type %j', async (mimetype, served) => {
+      ['audio/ogg; codecs=opus', 'audio/ogg', 'OggS bytes'],
+      ['Image/JPEG', 'image/jpeg', '\u00ff\u00d8\u00ff bytes'],
+      ['image/jpeg; charset=utf-8', 'image/jpeg', '\u00ff\u00d8\u00ff bytes']
+    ])('serves %j inline as the bare type %j', async (mimetype, served, bytes) => {
       client().script('downloadMedia', () => ({
         mimetype,
-        data: Buffer.from('bytes').toString('base64'),
+        data: Buffer.from(bytes, 'latin1').toString('base64'),
         filename: 'v.bin'
       }))
 
@@ -826,10 +826,23 @@ describe('messages API (integration)', () => {
         const response = await call('GET', `/v1/sessions/${id}/${messagePath}/media`)
 
         expect(response.statusCode).toBe(200)
-        expect(response.headers['content-disposition']).toBe(`inline; filename="${cleaned}"`)
+        expect(response.headers['content-disposition']).toBe(`attachment; filename="${cleaned}"`)
         expect(response.headers['set-cookie']).toBeUndefined()
       }
     )
+
+    it('does not serve bytes inline under a type they are not', async () => {
+      client().script('downloadMedia', () => ({
+        mimetype: 'image/png',
+        data: Buffer.from('<script>alert(1)</script>').toString('base64'),
+        filename: 'x.png'
+      }))
+
+      const response = await call('GET', `/v1/sessions/${id}/${messagePath}/media`)
+
+      expect(response.headers['content-type']).toBe('application/octet-stream')
+      expect(response.headers['content-disposition']).toBe('attachment; filename="x.png"')
+    })
 
     it('404s when the media is gone', async () => {
       client().script('downloadMedia', () => null)

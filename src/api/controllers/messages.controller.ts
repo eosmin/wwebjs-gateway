@@ -19,7 +19,7 @@ import type { FastifyReply } from 'fastify'
 import { ZodResponse, ZodValidationPipe } from 'nestjs-zod'
 
 import type { ErrorCode } from '../../common/errors.js'
-import { inlineMediaType } from '../../common/lib/inline-media.js'
+import { servedMedia } from '../../common/lib/inline-media.js'
 import { MessageSendService } from '../../services/message-send.service.js'
 import { MessagesService } from '../../services/messages.service.js'
 import {
@@ -263,24 +263,23 @@ export class MessagesController {
     wwebjs: ['Message.downloadMedia']
   })
   // The type travels with the file, so an error keeps its JSON content type. The sender of a message
-  // chooses its type and its bytes, so only formats a browser shows without running anything are
-  // served inline; everything else is a download of opaque bytes, and the response is sandboxed.
+  // chooses its type and its bytes, so only formats a browser shows without running anything, with
+  // the bytes to match, are served inline; everything else is a download, and the response is sandboxed.
   async media(
     @Param() { sessionId, messageId }: SessionMessageParamsDto,
     @Res({ passthrough: true }) reply: FastifyReply
   ): Promise<StreamableFile> {
     const media = await this.messages.media(sessionId, messageId)
-    // The bare type, or undefined for a download: what the sender wrote after it is never served
-    const inlineType = inlineMediaType(media.mimetype)
-    const inline = inlineType !== undefined
+    const data = Buffer.from(media.data, 'base64')
+    const { type, disposition } = servedMedia(media.mimetype, data)
     const filename = media.filename?.replace(/[^\w.\- ]/g, '_')
     void reply
       .header('cache-control', 'private, no-store')
       .header('x-content-type-options', 'nosniff')
       .header('content-security-policy', "sandbox; default-src 'none'")
-    return new StreamableFile(Buffer.from(media.data, 'base64'), {
-      type: inlineType ?? 'application/octet-stream',
-      disposition: `${inline ? 'inline' : 'attachment'}${filename ? `; filename="${filename}"` : ''}`
+    return new StreamableFile(data, {
+      type,
+      disposition: `${disposition}${filename ? `; filename="${filename}"` : ''}`
     })
   }
 
