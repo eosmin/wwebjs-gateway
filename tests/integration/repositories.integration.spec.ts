@@ -1410,6 +1410,19 @@ describe('repositories (integration)', () => {
       expect(await idempotency.claim(sessionId, 'pending', 'h2')).toEqual({ claimed: true })
     })
 
+    it('deletes the keys of one session and no other', async () => {
+      const gone = await newSession('idem-gone')
+      const kept = await newSession('idem-kept')
+      await idempotency.claim(gone, 'k1', 'h')
+      await idempotency.claim(gone, 'k2', 'h')
+      await idempotency.claim(kept, 'k1', 'h')
+
+      expect(await idempotency.deleteBySession(gone)).toBe(2)
+
+      expect(await idempotency.find(gone, 'k1')).toBeNull()
+      expect(await idempotency.find(kept, 'k1')).not.toBeNull()
+    })
+
     it('purges only what is older than the cutoff', async () => {
       const sessionId = await newSession('idem-purge')
       await idempotency.claim(sessionId, 'old', 'h')

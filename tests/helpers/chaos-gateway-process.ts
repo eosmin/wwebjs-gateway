@@ -44,15 +44,13 @@ async function main(): Promise<void> {
       void (async () => {
         let value: unknown
         if (command.cmd === 'emit') {
-          // false while no client of the session listens yet: the session manager builds the client,
-          // opens the pipeline, subscribes and only then calls `initialize`. An event emitted before
-          // that is lost.
-          const client = factory.clientFor(command.sessionId)
-          value = client !== undefined && client.callsOf('initialize').length > 0
-          if (value === true) client?.emit(command.event as never)
+          // false while no client of the session listens yet: the event would be lost
+          const client = factory.listeningClient(command.sessionId)
+          value = client !== undefined
+          client?.emit(command.event as never)
         } else if (command.cmd === 'history') {
-          const client = factory.clientFor(command.sessionId)
-          value = client !== undefined && client.callsOf('initialize').length > 0
+          const client = factory.listeningClient(command.sessionId)
+          value = client !== undefined
           client?.script('getChats', () => [
             {
               id: command.chatId,

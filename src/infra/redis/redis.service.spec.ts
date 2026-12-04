@@ -97,6 +97,59 @@ describe('RedisService', () => {
     for (const disconnect of disconnects) expect(disconnect).toHaveBeenCalled()
   }, 15_000)
 
+  describe('the connections a worker duplicates', () => {
+    const collect = (service: RedisService): { result: Redis; duplicates: Redis[] } => {
+      const collected = service.collectDuplicates(() => service.client.duplicate())
+      clients.push(...collected.duplicates)
+      return collected
+    }
+
+    it('hands over the duplicates made while the task ran, and no others', () => {
+      const service = create()
+      const before = service.client.duplicate()
+      clients.push(before)
+
+      const { result, duplicates } = collect(service)
+      const after = service.client.duplicate()
+      clients.push(after)
+
+      expect(duplicates).toEqual([result])
+    })
+
+    it('ends a released connection and keeps no reference to it', async () => {
+      const service = create()
+      const { result } = collect(service)
+      const disconnect = jest.spyOn(result, 'disconnect')
+
+      service.release(result)
+      expect(disconnect).toHaveBeenCalledTimes(1)
+      await service.onApplicationShutdown()
+
+      expect(disconnect).toHaveBeenCalledTimes(1)
+    }, 15_000)
+
+    // A worker closed by force may still ask its blocking connection to connect again afterwards
+    it('ends a released connection again if something reconnects it', () => {
+      const service = create()
+      const { result } = collect(service)
+      service.release(result)
+      const disconnect = jest.spyOn(result, 'disconnect')
+
+      result.emit('connecting')
+
+      expect(disconnect).toHaveBeenCalled()
+    })
+
+    it('never releases the shared connection', () => {
+      const service = create()
+      const disconnect = jest.spyOn(service.client, 'disconnect')
+
+      service.release(service.client)
+
+      expect(disconnect).not.toHaveBeenCalled()
+    })
+  })
+
   it('listens to the errors of a duplicate, so ioredis never prints them itself', () => {
     const service = create()
     const copy = service.client.duplicate()

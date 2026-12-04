@@ -223,10 +223,10 @@ describe('the client crashes during a send (chaos)', () => {
 
       expect((await first).statusCode).toBe(502)
       // The session manager replaces the client; until that one is ready the message waits
-      await eventually(
-        () => running().client() !== old && running().client().callsOf('initialize').length > 0,
-        { what: 'the reconnect of the session', timeoutMs: 15_000 }
-      )
+      await eventually(() => (running().listeningClient() ?? old) !== old, {
+        what: 'the reconnect of the session',
+        timeoutMs: 15_000
+      })
       const next = running().client()
       expect(sentBy(next, behind)).toBe(0)
       expect(await openJobs()).toBe(1)

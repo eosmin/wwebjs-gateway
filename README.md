@@ -55,6 +55,10 @@ docker compose up
 The compose stack runs with the development credentials of `.env.example` and publishes its ports on
 `127.0.0.1` only: it is for a development machine, never for a server.
 
+Use Docker Engine 28 or later: older engines let other machines of the local network reach a port
+published on the loopback. A server uses `docker-compose.prod.yml` instead, with the files of `deploy/`
+([`docs/deploy-vps.md`](docs/deploy-vps.md)).
+
 If a default port is taken, move it: `API_PORT=3001 POSTGRES_PORT=5433 REDIS_PORT=6380 docker compose up`.
 
 `pnpm bootstrap` creates `.env.local` from `.env.example`, with a random `ADMIN_API_KEY` and
@@ -169,6 +173,8 @@ internal link is broken or when a guide is missing from this list.
 - [ADR 0027](docs/adr/0027-user-supplied-urls-and-media-before-production.md): user-supplied URLs get a connection of their own, the private allowlists a maximum width, and a PDF is a download.
 - [ADR 0028](docs/adr/0028-the-container-is-the-boundary-of-the-browser.md): the container is the boundary of the browser, which runs without its sandbox.
 - [ADR 0029](docs/adr/0029-recover-unpublished-messages-a-page-at-a-time.md): the unpublished messages are recovered a page at a time, and a chat's new messages wait behind them.
+- [ADR 0030](docs/adr/0030-a-failed-write-of-a-session-is-not-forgotten.md): what a failed write of a session leaves undone is retried, and a new session never inherits it
+- [ADR 0031](docs/adr/0031-sign-the-delivery-headers-with-a-second-signature.md): the delivery headers are signed with a second signature, and the first stays.
 - [ADR 0033](docs/adr/0033-a-long-wait-of-one-chat-leaves-the-send-lane.md): a long wait of one chat leaves the send lane, and quiet hours are not time waited.
 
 ## Repository settings

@@ -18,7 +18,7 @@ satisfy these, whatever the platform calls them:
 | **Replicas = 1**           | A session's browser and login belong to one process. A platform setting that runs a second copy (a scaled service, or an old and a new deployment alive at once) breaks the sessions ([limits](limits.md)) |
 | A **persistent volume mounted at `/data`** | `/data/wwebjs_auth` holds the saved logins and `/data/wwebjs_cache` the WhatsApp Web pages (`WWEBJS_DATA_PATH` and `WWEB_CACHE_PATH` already point there in the image). Without a volume, every redeploy loses the logins and every session asks for a QR code again |
 | PostgreSQL                 | `DATABASE_URL`. The entrypoint applies the migrations before the gateway starts                  |
-| Redis with **persistence on** and **no eviction** | The queues live there (`docker-compose.yml` runs Redis with `--appendonly yes --maxmemory-policy noeviction`); a Redis that evicts keys deletes queued sends and deliveries silently |
+| Redis with **persistence on** and **no eviction** | The queues live there (the compose files run Redis with `--appendonly yes --maxmemory-policy noeviction`, and the production one also sets `--maxmemory`: set a memory limit and never an `allkeys-*` or `volatile-*` policy); a Redis that evicts keys deletes queued sends and deliveries silently |
 | Health check on **`/ready`** (liveness on `/health`) | `/ready` answers `503` when Postgres, Redis or the folder of the logins fail, or while the gateway shuts down ([system](system.md)). The image has its own `HEALTHCHECK` on `/health` |
 | A grace period above **30 s** | The shutdown can take up to 30 seconds before the process forces its exit (a fixed limit of the code, not a variable)       |
 | Memory for the sessions    | Each started session is its own Chromium: measure with your sessions before you size the service  |
@@ -32,8 +32,8 @@ The same as everywhere ([config-reference](config-reference.md)); the platform's
 - Required, with no default: `PUBLIC_BASE_URL`, `DATABASE_URL`, `REDIS_URL` and `ADMIN_API_KEY` (32
   characters or more, never the placeholder of `.env.example`).
 - `METRICS_TOKEN` (32 or more) if something scrapes `/metrics`.
-- `ENABLE_DOCS` stays off, `CORS_ORIGINS` has to list real origins (a `*` is refused), and a webhook
-  allowlist cannot have a `/0` entry.
+- `ENABLE_DOCS` stays off, `CORS_ORIGINS` has to list real origins (a `*` is refused), and a webhook or media
+  allowlist cannot have a range wider than `/8` (IPv4) or `/7` (IPv6).
 - The platform's proxy sits in front of the gateway: set `TRUST_PROXY_HOPS` to the number of proxies, and
   make sure the gateway is not reachable except through them ([authentication](authentication.md)).
 - The connection strings of the database and Redis that the platform gives you go in `DATABASE_URL` and

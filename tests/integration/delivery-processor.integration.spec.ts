@@ -46,8 +46,11 @@ describe('delivery processor (integration)', () => {
     if (app === undefined) throw new Error('the application did not boot')
     return app
   }
-  const call = async (method: 'POST' | 'GET' | 'DELETE', url: string, payload?: unknown) =>
-    application().inject({ method, url, headers: ADMIN, payload: payload as never })
+  const call = async (
+    method: 'POST' | 'GET' | 'PATCH' | 'DELETE',
+    url: string,
+    payload?: unknown
+  ) => application().inject({ method, url, headers: ADMIN, payload: payload as never })
   const createWebhook = async (): Promise<{ id: string; secret: string }> => {
     const response = await call('POST', '/v1/webhooks', {
       url: `http://${LOOPBACK}:${port}/hook/${suffix}`,
@@ -248,6 +251,29 @@ describe('delivery processor (integration)', () => {
     expect(rotated).not.toBe(secret)
     expect(first.headers['x-gateway-signature']).toBe(await signatureOf(secret, first))
     expect(second.headers['x-gateway-signature']).toBe(await signatureOf(rotated, second))
+  })
+
+  it('sends a retry without the media and the raw data the webhook gave up in between', async () => {
+    const { id } = await createWebhook()
+    handle = async index => {
+      if (index > 0) return 200
+      const changed = await call('PATCH', `/v1/webhooks/${id}`, {
+        mediaMode: 'none',
+        includeRaw: false
+      })
+      expect(changed.statusCode).toBe(200)
+      return 500
+    }
+    const media = { mimetype: 'image/png', size: 3, downloadUrl: 'https://gateway.test/media' }
+    publish('message', { id: 'm4b', raw: { type: 'image' }, media })
+
+    await deliveryOf(id, 'success')
+
+    const [first, second] = received.map(
+      request => (JSON.parse(request.body) as { data: unknown }).data
+    )
+    expect(first).toEqual({ id: 'm4b', raw: { type: 'image' }, media })
+    expect(second).toEqual({ id: 'm4b' })
   })
 
   it('delivers a job whose row was never stored, and drops the job of a webhook that is gone', async () => {

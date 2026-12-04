@@ -4,7 +4,7 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify'
 import { Test } from '@nestjs/testing'
 import type { LightMyRequestResponse } from 'fastify'
 
-import { eventually } from './chaos.js'
+import { closingOnFailure, eventually } from './chaos.js'
 import { TEST_ENV, setEnv } from './env.js'
 import { FakeWhatsAppClientFactory, type FakeWhatsAppClient } from './fake-whatsapp-client.js'
 
@@ -14,6 +14,8 @@ export interface ChaosGateway {
   app: NestFastifyApplication
   sessionId: string
   client: () => FakeWhatsAppClient
+  // Undefined while an event the client emits would reach nobody
+  listeningClient: () => FakeWhatsAppClient | undefined
   call: (
     method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
     path: string,
@@ -77,9 +79,6 @@ export async function bootGateway(
     .useValue(factory.create)
     .compile()
   const app = moduleRef.createNestApplication<NestFastifyApplication>(createFastifyAdapter())
-  await app.init()
-  await app.getHttpAdapter().getInstance().ready()
-
   const call: ChaosGateway['call'] = (method, path, payload, headers = ADMIN) =>
     app.inject({ method, url: path, headers, ...(payload === undefined ? {} : { payload }) })
   const client = (): FakeWhatsAppClient => {
@@ -88,34 +87,44 @@ export async function bootGateway(
     return found
   }
 
-  if (resume === undefined) {
-    expect((await call('POST', '/v1/sessions', { id: sessionId })).statusCode).toBe(201)
-    expect((await call('POST', `/v1/sessions/${sessionId}/start`)).statusCode).toBe(200)
-  } else {
-    await eventually(() => factory.clientFor(sessionId) !== undefined, {
-      what: 'the session to be restored'
-    })
-  }
-  client().emit({ event: 'ready', data: {} })
-  // Applied after the account is read and the row written: a send that gets there first is refused
-  await eventually(
-    async () =>
-      (await call('GET', `/v1/sessions/${sessionId}`)).json<{ status: string }>().status ===
-      'ready',
-    { what: 'the session to be ready' }
-  )
-  expect(
-    (
-      await call('PATCH', `/v1/sessions/${sessionId}`, {
-        settings: { humanize: { enabled: false } }
+  await closingOnFailure(
+    () => app.close(),
+    async () => {
+      await app.init()
+      await app.getHttpAdapter().getInstance().ready()
+
+      if (resume === undefined) {
+        expect((await call('POST', '/v1/sessions', { id: sessionId })).statusCode).toBe(201)
+        expect((await call('POST', `/v1/sessions/${sessionId}/start`)).statusCode).toBe(200)
+      }
+      // A client that exists may not be heard yet, and a `ready` it emits then is lost: a restored
+      // session starts on its own, and a launch that failed during `start` is tried again
+      await eventually(() => factory.listeningClient(sessionId) !== undefined, {
+        what: 'the session to listen'
       })
-    ).statusCode
-  ).toBe(200)
+      client().emit({ event: 'ready', data: {} })
+      // Applied after the account is read and the row written: a send that gets there first is refused
+      await eventually(
+        async () =>
+          (await call('GET', `/v1/sessions/${sessionId}`)).json<{ status: string }>().status ===
+          'ready',
+        { what: 'the session to be ready' }
+      )
+      expect(
+        (
+          await call('PATCH', `/v1/sessions/${sessionId}`, {
+            settings: { humanize: { enabled: false } }
+          })
+        ).statusCode
+      ).toBe(200)
+    }
+  )
 
   return {
     app,
     sessionId,
     client,
+    listeningClient: () => factory.listeningClient(sessionId),
     call,
     send: (body, idempotencyKey) =>
       call(

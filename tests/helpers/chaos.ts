@@ -66,6 +66,23 @@ export async function eventually(
   }
 }
 
+// Runs the rest of a boot, and closes what was already started when it fails: a gateway left open
+// keeps its workers reconnecting to containers that are gone, and Jest never exits
+export async function closingOnFailure<T>(
+  close: () => Promise<unknown>,
+  work: () => Promise<T>
+): Promise<T> {
+  try {
+    return await work()
+  } catch (error: unknown) {
+    // The failure of the work is the one thrown; a close that fails too explains a run that hangs
+    await close().catch((failure: unknown) => {
+      process.stderr.write(`Closing after a failed boot failed too: ${String(failure)}\n`)
+    })
+    throw error
+  }
+}
+
 // One dependency of the gateway in its own container, which a test can stop, start and kill
 export class ChaosContainer {
   constructor(

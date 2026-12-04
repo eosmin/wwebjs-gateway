@@ -59,6 +59,12 @@ export class IdempotencyRepository {
     return count > 0
   }
 
+  // The rows have no relation to the session, so deleting it leaves them: whoever deletes it calls this
+  async deleteBySession(sessionId: string): Promise<number> {
+    const { count } = await this.prisma.idempotencyKey.deleteMany({ where: { sessionId } })
+    return count
+  }
+
   async deleteOlderThan(cutoff: Date): Promise<number> {
     const { count } = await this.prisma.idempotencyKey.deleteMany({
       where: { createdAt: { lt: cutoff } }
