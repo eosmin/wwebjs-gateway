@@ -363,18 +363,74 @@ describe('DeliveryQueueService', () => {
     expect(listener).toHaveBeenNthCalledWith(2, [opened()])
   })
 
+  describe('a delivery being put back in the queue', () => {
+    it('is told apart from the moment it starts until a read begins after it ended', async () => {
+      const { service } = setup()
+      await service.jobStates()
+      let finish: () => void = () => undefined
+      const requeue = service.requeuing(
+        'a',
+        () =>
+          new Promise<string>(resolve => {
+            finish = () => resolve('done')
+          })
+      )
+      expect(service.requeuedSinceRead('a')).toBe(true)
+      // A read that begins while it is under way can miss the new job
+      await service.jobStates()
+      expect(service.requeuedSinceRead('a')).toBe(true)
+
+      finish()
+      await expect(requeue).resolves.toBe('done')
+      expect(service.requeuedSinceRead('a')).toBe(true)
+
+      await service.jobStates()
+      expect(service.requeuedSinceRead('a')).toBe(false)
+    })
+
+    it('is forgotten after a read also when putting it back failed', async () => {
+      const { service } = setup()
+
+      await expect(
+        service.requeuing('a', () => Promise.reject(new Error('no queue')))
+      ).rejects.toThrow('no queue')
+      await service.jobStates()
+
+      expect(service.requeuedSinceRead('a')).toBe(false)
+    })
+  })
+
   describe('jobStates', () => {
     // The id of a job as the service names it
     const id = (deliveryId: string, n = 1) =>
       `${deliveryId}_00000000-0000-0000-0000-00000000000${n}`
     const live = 'active,waiting,delayed,prioritized,waiting-children'
-    // What the queue answers for each group of states, page by page
+    // What the queue holds for each group of states, answered by range as BullMQ does (`-1` is the end)
+    const range = (ids: string[], start: number, end: number) =>
+      ids.slice(start, end === -1 ? undefined : end + 1)
     const answer = (pages: Record<string, string[][]>) => {
-      opened().getRanges.mockImplementation((types, start) => {
-        const page = Math.floor(start / 500)
-        return Promise.resolve(pages[types.join(',')]?.[page] ?? [])
-      })
+      opened().getRanges.mockImplementation((types, start, end) =>
+        Promise.resolve(range(pages[types.join(',')]?.flat() ?? [], start, end))
+      )
     }
+    // A job that leaves a group while it is read shifts the ones behind it
+    it('misses no live job when one leaves the queue while it is being read', async () => {
+      const { service } = setup()
+      await service.enqueue(JOB)
+      const waiting = Array.from({ length: 600 }, (_, index) => id(`w${index}`))
+      opened().getRanges.mockImplementation((types, start, end) => {
+        if (types.join(',') !== live) return Promise.resolve([])
+        const answered = range(waiting, start, end)
+        waiting.shift()
+        return Promise.resolve(answered)
+      })
+
+      const states = await service.jobStates()
+
+      expect(states.get('w500')).toBe('live')
+      expect(states.size).toBe(600)
+    })
+
     const returned = (jobId: string, value: unknown) =>
       returnvalues.set(`bull:webhook-deliveries:${jobId}`, JSON.stringify(value))
 

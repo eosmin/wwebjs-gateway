@@ -83,7 +83,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:18.6-alpine
+        image: postgres:18.6-alpine@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
         env:
           POSTGRES_USER: gateway
           POSTGRES_PASSWORD: ci_password
@@ -93,7 +93,7 @@ jobs:
           --health-cmd "pg_isready -U gateway -d gateway_ci"
           --health-interval 5s --health-timeout 3s --health-retries 10
       redis:
-        image: redis:8.10.1-alpine
+        image: redis:8.10.1-alpine@sha256:ef216d85ec44f4fdf7c0e6df2d1757a4734ed32fbb278cabd3181b5a27353b79
         ports: ['6379:6379']
         options: >-
           --health-cmd "redis-cli ping"
@@ -148,7 +148,7 @@ jobs:
     timeout-minutes: 25
     services:
       postgres:
-        image: postgres:18.6-alpine
+        image: postgres:18.6-alpine@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
         env:
           POSTGRES_USER: gateway
           POSTGRES_PASSWORD: ci_password
@@ -158,7 +158,7 @@ jobs:
           --health-cmd "pg_isready -U gateway -d gateway_ci"
           --health-interval 5s --health-timeout 3s --health-retries 10
       redis:
-        image: redis:8.10.1-alpine
+        image: redis:8.10.1-alpine@sha256:ef216d85ec44f4fdf7c0e6df2d1757a4734ed32fbb278cabd3181b5a27353b79
         ports: ['6379:6379']
         options: >-
           --health-cmd "redis-cli ping"
@@ -205,10 +205,14 @@ jobs:
       # production, where the docs are off. The gateway listens on PORT, which .env.example sets to 3000.
       # Production refuses the placeholders of .env.example, so the two secrets are random; CORS and the
       # allowlist keep the narrow values of the file (a wildcard or a /0 range would be refused).
+      # It runs with the least it needs (ADR 0028): a read-only root, a tmpfs on /tmp, the volume of
+      # /data, no capabilities and no new privileges.
       - name: The image starts and answers
         run: |
           export METRICS_TOKEN="$(openssl rand -hex 24)"
           docker run -d --name service --network host --env-file .env.example \
+            --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+            -v "$PWD/scripts/smoke-image.ts:/smoke/smoke-image.mts:ro" \
             -e NODE_ENV=production \
             -e DATABASE_URL=postgresql://gateway:ci_password@localhost:5432/gateway_ci \
             -e REDIS_URL=redis://localhost:6379 \
@@ -216,6 +220,33 @@ jobs:
             -e METRICS_TOKEN \
             wwebjs-gateway:ci
           node scripts/smoke-http.ts http://localhost:3000 --docs=off
+      # The probe above never starts a session, so it would not notice a browser that cannot start
+      - name: The browser of the image starts
+        run: docker exec service node /smoke/smoke-image.mts
+      # Asked after the browser ran, so that what it left behind has had to be collected
+      - name: The image has an init and no setuid program
+        run: |
+          test "$(docker exec service cat /proc/1/comm)" = tini
+          # An orphan made on purpose, besides whatever the browser left: both have to be collected, and
+          # collecting takes a moment
+          docker exec service sh -c 'sleep 1 >/dev/null 2>&1 &'
+          sleep 2
+          for attempt in 1 2 3 4 5; do
+            states="$(docker exec service ps -A -o stat=)"
+            if ! grep -q '^Z' <<<"$states"; then break; fi
+            if [ "$attempt" = 5 ]; then echo 'a process was left uncollected' >&2; exit 1; fi
+            sleep 1
+          done
+          # Looked for as root, in a container of its own: the user of the image cannot read every folder
+          setuid="$(docker run --rm --network none --user root --entrypoint find wwebjs-gateway:ci / -xdev -type f -perm /6000)"
+          if [ -n "$setuid" ]; then echo "setuid or setgid programs: $setuid" >&2; exit 1; fi
+      # The stop has to reach the gateway through the entrypoint: a graceful shutdown ends with 0,
+      # and a signal that arrives nowhere ends with the SIGKILL of the grace period (137)
+      - name: The image stops on SIGTERM
+        run: |
+          docker stop --timeout 40 service
+          code="$(docker inspect --format '{{.State.ExitCode}}' service)"
+          if [ "$code" != 0 ]; then echo "the container exited with $code" >&2; exit 1; fi
       - name: Service log
         if: failure()
         run: docker logs service

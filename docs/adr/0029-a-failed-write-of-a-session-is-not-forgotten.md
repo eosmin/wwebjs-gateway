@@ -1,4 +1,4 @@
-# ADR 0028: what a failed write of a session leaves undone is retried, and never inherited
+# ADR 0029: what a failed write of a session leaves undone is retried, and never inherited
 
 Status: Accepted (2026-12-04)
 

@@ -71,6 +71,7 @@ function setup(
   overrides: {
     stale?: ReturnType<typeof key>[][]
     states?: Record<string, DeliveryJobState>
+    requeued?: string[]
   } = {}
 ) {
   queues.length = 0
@@ -85,7 +86,8 @@ function setup(
   const idempotency = { deleteOlderThan: jest.fn(() => Promise.resolve(5)) }
   const messages = { purgeExpired: jest.fn(() => Promise.resolve(7)) }
   const queue = {
-    jobStates: jest.fn(() => Promise.resolve(new Map(Object.entries(overrides.states ?? {}))))
+    jobStates: jest.fn(() => Promise.resolve(new Map(Object.entries(overrides.states ?? {})))),
+    requeuedSinceRead: jest.fn((id: string) => overrides.requeued?.includes(id) ?? false)
   }
   const client = {}
   const inc = jest.fn()
@@ -125,13 +127,13 @@ describe('RetentionService.purgeExpired', () => {
 })
 
 describe('RetentionService.sweepPending', () => {
-  it('looks at the rows older than 30 minutes and does not read the queue when there are none', async () => {
+  it('looks at the rows older than 2 minutes and does not read the queue when there are none', async () => {
     const { service, deliveries, queue } = setup()
 
     const result = await service.sweepPending(NOW)
 
     expect(deliveries.listStalePending).toHaveBeenCalledWith(
-      new Date(NOW.getTime() - 30 * MINUTE),
+      new Date(NOW.getTime() - 2 * MINUTE),
       500,
       undefined
     )
@@ -264,6 +266,72 @@ describe('RetentionService.sweepPending', () => {
     })
   })
 
+  // The 30 minutes keep the sweep away from a row the dispatcher has stored and not yet queued; a
+  // finished job says there is nothing left to wait for
+  describe('a row younger than 30 minutes', () => {
+    it('is settled when its job finished, whatever way it finished', async () => {
+      const { service, deliveries } = setup({
+        stale: [[key('sent', 5), key('gone', 5), key('dead', 5)]],
+        states: { sent: 'delivered', gone: 'completed', dead: 'failed' }
+      })
+
+      await expect(service.sweepPending(NOW)).resolves.toEqual({
+        failed: 2,
+        delivered: 1,
+        alive: 0
+      })
+      expect(deliveries.succeedUnrecorded).toHaveBeenCalledWith('sent', NOW)
+    })
+
+    // The retry puts the row back to pending before its new job is in the queue: the read can only
+    // show the job that failed before
+    it('is left alone when a manual retry is putting it back in the queue', async () => {
+      const { service, deliveries } = setup({
+        stale: [[key('dead', 5), key('sent', 5)]],
+        states: { dead: 'failed', sent: 'delivered' },
+        requeued: ['dead', 'sent']
+      })
+
+      await expect(service.sweepPending(NOW)).resolves.toEqual({
+        failed: 0,
+        delivered: 0,
+        alive: 2
+      })
+      expect(deliveries.failUnqueued).not.toHaveBeenCalled()
+      expect(deliveries.succeedUnrecorded).not.toHaveBeenCalled()
+    })
+
+    it('is left alone when it has no job yet', async () => {
+      const { service, deliveries } = setup({ stale: [[key('new', 29)]] })
+
+      await expect(service.sweepPending(NOW)).resolves.toEqual({
+        failed: 0,
+        delivered: 0,
+        alive: 0
+      })
+      expect(deliveries.failUnqueued).not.toHaveBeenCalled()
+    })
+  })
+
+  it('counts what it changed before a failure of the database stopped it', async () => {
+    const { service, deliveries, inc } = setup({
+      stale: [[key('a', 90), key('b', 90), key('c', 90)]],
+      states: { a: 'delivered' }
+    })
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined)
+    deliveries.failUnqueued
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(new Error('database down'))
+
+    await expect(service.sweepPending(NOW)).rejects.toThrow('database down')
+
+    expect(inc).toHaveBeenCalledWith({ result: 'swept' }, 1)
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('1 pending deliveries were delivered')
+    )
+    warn.mockRestore()
+  })
+
   it('works a backlog page by page from the key of the last row, reading the queue again for each page', async () => {
     const full = Array.from({ length: 500 }, (_, index) => key(`a${index}`, 100 + index))
     const last = key('z', 40)
@@ -273,12 +341,40 @@ describe('RetentionService.sweepPending', () => {
 
     expect(deliveries.listStalePending).toHaveBeenCalledTimes(2)
     expect(deliveries.listStalePending).toHaveBeenLastCalledWith(
-      new Date(NOW.getTime() - 30 * MINUTE),
+      new Date(NOW.getTime() - 2 * MINUTE),
       500,
       full[499]
     )
     expect(queue.jobStates).toHaveBeenCalledTimes(2)
     expect(result.failed).toBe(501)
+  })
+
+  // A receiver that is down for long leaves thousands of rows whose jobs are alive ahead of the
+  // others: they cost no write, so they must not use up the run
+  it('gets past a long backlog of live jobs, reading the queue once for it', async () => {
+    const waiting = Array.from({ length: 500 }, (_, index) => key(`w${index}`, 500))
+    const states = Object.fromEntries(waiting.map(row => [row.id, 'live' as const]))
+    const { service, queue } = setup({
+      stale: [...Array.from({ length: 25 }, () => waiting), [key('lost', 90)]],
+      states
+    })
+
+    const result = await service.sweepPending(NOW)
+
+    expect(result).toEqual({ failed: 1, delivered: 0, alive: 12500 })
+    expect(queue.jobStates).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops after a bounded number of pages of live jobs too', async () => {
+    const waiting = Array.from({ length: 500 }, (_, index) => key(`w${index}`, 500))
+    const { service, deliveries } = setup({
+      stale: Array.from({ length: 250 }, () => waiting),
+      states: Object.fromEntries(waiting.map(row => [row.id, 'live' as const]))
+    })
+
+    await service.sweepPending(NOW)
+
+    expect(deliveries.listStalePending).toHaveBeenCalledTimes(200)
   })
 
   it('stops after a bounded number of pages so one run never goes on for ever', async () => {

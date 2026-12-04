@@ -57,4 +57,5 @@ The other options and why each was not chosen.
 | [0025](0025-bound-the-send-queue-in-bytes.md) | The send queue is bounded in bytes and a job that ended keeps no file |
 | [0026](0026-spend-the-send-budgets-once-per-job.md) | A send spends the budgets of the policy once, not once per try |
 | [0027](0027-user-supplied-urls-and-media-before-production.md) | User-supplied URLs get a connection of their own, the private allowlists a maximum width, a PDF is a download |
-| [0028](0028-a-failed-write-of-a-session-is-not-forgotten.md) | What a failed write of a session leaves undone is retried, and a new session never inherits it |
+| [0028](0028-the-container-is-the-boundary-of-the-browser.md) | The container is the boundary of the browser |
+| [0029](0029-a-failed-write-of-a-session-is-not-forgotten.md) | What a failed write of a session leaves undone is retried, and a new session never inherits it |
