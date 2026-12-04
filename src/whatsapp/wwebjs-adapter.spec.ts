@@ -149,6 +149,16 @@ const lastEvent = (events: ClientEvent[]): ClientEvent => {
 }
 
 describe('buildClientOptions', () => {
+  it('leaves the stop signals to the gateway: puppeteer would end the browser, or the process', () => {
+    const options = buildClientOptions(config(), 'support-line', {})
+
+    expect(options.puppeteer).toMatchObject({
+      handleSIGINT: false,
+      handleSIGTERM: false,
+      handleSIGHUP: false
+    })
+  })
+
   it('builds a LocalAuth client per session and never sets userDataDir', () => {
     const options = buildClientOptions(config(), 'support-line', {})
 

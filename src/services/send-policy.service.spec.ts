@@ -2127,7 +2127,8 @@ describe('SendPolicyService', () => {
         {
           recordBudgetSpent: () => Promise.resolve(),
           markDispatched: () => Promise.resolve(),
-          clearDispatched: () => Promise.resolve()
+          clearDispatched: () => Promise.resolve(),
+          leaveLane: () => Promise.resolve()
         },
         new AbortController().signal
       )

@@ -424,7 +424,6 @@ describe('the DTOs accept what a real account leaves out', () => {
     'isGroup',
     'isMe',
     'isMyContact',
-    'isUser',
     'isWAContact',
     'isBlocked',
     'statusMute'
@@ -432,6 +431,14 @@ describe('the DTOs accept what a real account leaves out', () => {
     const dto = mapContact(sparse(without(CONTACT, field)))
 
     expect(dto[field as keyof ContactDto]).toBe(false)
+    expect(ContactDto.parse(dto)).toEqual(dto)
+  })
+
+  // `isUser` (and `isGroup`) can be read from the id, which is not a flag that says nothing
+  it('a contact of a user without isUser is delivered as a user', () => {
+    const dto = mapContact(sparse(without(CONTACT, 'isUser')))
+
+    expect(dto.isUser).toBe(true)
     expect(ContactDto.parse(dto)).toEqual(dto)
   })
 

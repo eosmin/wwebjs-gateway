@@ -151,6 +151,8 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
   private unsubscribeRemoved: (() => void) | undefined
   private lastStamp = 0
   private closing = false
+  // One drain for the shutdown and the module hook: a second one would wait for the same jobs again
+  private drained: Promise<void> | undefined
   // Sends without a key whose add was not confirmed in time: their caller was told to check before
   // sending again, so the job must never go out if it landed. One instance by design, so memory.
   private readonly abandoned = new Set<string>()
@@ -191,7 +193,12 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
 
   // The workers finish or yield their job. The graceful shutdown calls it before Nest destroys the
   // modules, while the webhook and socket consumers still hear the result of a drained send.
-  async drain(): Promise<void> {
+  drain(): Promise<void> {
+    this.drained ??= this.closeLanes()
+    return this.drained
+  }
+
+  private async closeLanes(): Promise<void> {
     this.closing = true
     this.unsubscribeRemoved?.()
     const lanes = await Promise.all([...this.lanes.values()].map(lane => lane.catch(() => null)))
@@ -822,6 +829,7 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
         job.data,
         {
           recordBudgetSpent: at => job.updateData({ ...job.data, budgetSpentAt: at }),
+          leaveLane: (delayMs, waitedMs) => this.leaveForChat(lane, job, token, delayMs, waitedMs),
           markDispatched: async () => {
             // Set first: from the moment the mark may be in Redis the memory guard must see a send
             lane.dispatching = true
@@ -852,7 +860,8 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
       if (error instanceof SendJobYield) {
         await this.stepOut(lane, job, token, this.config.SEND_NOT_READY_RETRY_MS, error.waitedMs)
       }
-      // Held by a cold-only rule: out of the lane until it is due, the next job takes the worker
+      // Held by a cold-only rule: out of the lane until it is due, the next job takes the worker. A
+      // long wait of one chat leaves through `leaveForChat`
       if (error instanceof SendJobDelayed) {
         await this.stepOut(lane, job, token, error.delayMs, error.waitedMs)
       }
@@ -916,6 +925,28 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
       )
       // BullMQ leaves a job that ends with this error where it is
       throw new DelayedError()
+    }
+  }
+
+  // For a job that waits for its own chat: out of the lane if Redis lets it. If not it stays and
+  // waits there, which needs no write; leaving it to the stalled check would fail it in the end
+  private async leaveForChat(
+    lane: Lane,
+    job: Job<SendJobData, SendJobResult>,
+    token: string | undefined,
+    delayMs: number,
+    waitedMs: number
+  ): Promise<void> {
+    const unmoved = job.data
+    try {
+      await this.putAside(job, token, delayMs, waitedMs)
+    } catch (error: unknown) {
+      if (error instanceof DelayedError) throw error
+      // BullMQ keeps the data it failed to write: the wait about to happen must not count twice
+      job.data = unmoved
+      this.logger.warn(
+        `[${lane.sessionId}] Send job ${job.id ?? '?'} waits for its chat in the lane (${toErrorBody(error).code})`
+      )
     }
   }
 

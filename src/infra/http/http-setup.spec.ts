@@ -5,7 +5,25 @@ import { Test } from '@nestjs/testing'
 import type { AppConfig } from '../../config/env.schema.js'
 import { createFastifyAdapter } from '../logger/fastify-adapter.js'
 
-import { applyServerTimeouts, setupHttp } from './http-setup.js'
+import { applyServerTimeouts, refuseWhileStopping, setupHttp } from './http-setup.js'
+
+@Controller()
+class OpsController {
+  @Get('health')
+  health(): { ok: true } {
+    return { ok: true }
+  }
+
+  @Get('ready')
+  ready(): { ok: true } {
+    return { ok: true }
+  }
+
+  @Get('metrics')
+  metrics(): { ok: true } {
+    return { ok: true }
+  }
+}
 
 @Controller('probe')
 class ProbeController {
@@ -141,5 +159,48 @@ describe('applyServerTimeouts', () => {
     expect(server.headersTimeout).toBe(20_000)
     expect(server.timeout).toBe(45_000)
     await app.close()
+  })
+})
+
+describe('refuseWhileStopping', () => {
+  let app: NestFastifyApplication
+  let stopping = false
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({
+      controllers: [ProbeController, OpsController]
+    }).compile()
+    app = moduleRef.createNestApplication<NestFastifyApplication>(createFastifyAdapter())
+    refuseWhileStopping(app.getHttpAdapter().getInstance(), () => stopping)
+    await app.init()
+    await app.getHttpAdapter().getInstance().ready()
+  })
+
+  afterAll(async () => {
+    await app.close()
+  })
+
+  it('serves everything while the gateway runs', async () => {
+    stopping = false
+
+    expect((await app.inject({ method: 'GET', url: '/probe' })).statusCode).toBe(200)
+  })
+
+  it.each(['/probe', '/no/such/route'])('refuses %s once the gateway is stopping', async url => {
+    stopping = true
+
+    const response = await app.inject({ method: 'POST', url, payload: { a: 1 } })
+
+    expect(response.statusCode).toBe(503)
+    expect(response.json()).toMatchObject({ error: { code: 'SHUTTING_DOWN' } })
+    expect(response.headers['retry-after']).toBeDefined()
+    expect(response.headers['connection']).toBe('close')
+    expect(response.headers['x-request-id']).toBeDefined()
+  })
+
+  it.each(['/health', '/ready', '/metrics', '/metrics?x=1'])('keeps answering %s', async url => {
+    stopping = true
+
+    expect((await app.inject({ method: 'GET', url })).statusCode).toBe(200)
   })
 })

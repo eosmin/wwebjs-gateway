@@ -42,7 +42,8 @@ const FINISHED_RUNS_KEPT = 10
 const FAILED_RUNS_KEPT = 50
 const PURGE_ATTEMPTS = 3
 const PURGE_BACKOFF_MS = 60_000
-const CLOSE_TIMEOUT_MS = 30_000
+// Short: a run cut here stalls and is made again, and the shutdown has 30 s in all
+const CLOSE_TIMEOUT_MS = 3000
 
 // What the row keeps as `lastError` when the sweep sends it to the dead letters. They say what the
 // gateway knows, and none claims the receiver does not have the event: the sweep cannot tell.
@@ -144,14 +145,20 @@ export class RetentionService implements OnModuleInit, OnModuleDestroy {
     )
   }
 
-  // Before Redis closes. close() waits for the run in hand; one stuck must not hold the shutdown.
-  async onModuleDestroy(): Promise<void> {
-    const { worker, queue } = this
+  // The shutdown calls it beside the other consumers; a second call does nothing
+  async stopWorker(): Promise<void> {
+    const worker = this.worker
     this.worker = undefined
-    this.queue = undefined
     if (worker !== undefined) {
       await closeWorker(worker, this.redis.client, CLOSE_TIMEOUT_MS, 'retention worker close')
     }
+  }
+
+  // Before Redis closes. close() waits for the run in hand; one stuck must not hold the shutdown.
+  async onModuleDestroy(): Promise<void> {
+    await this.stopWorker()
+    const { queue } = this
+    this.queue = undefined
     if (queue !== undefined) await closeQueue(queue, this.redis.client, 'retention queue close')
   }
 

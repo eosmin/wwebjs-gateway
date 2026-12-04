@@ -61,6 +61,10 @@ const PROBE_PROFILE_MAX_AGE_MS = 3_600_000
 const QUARANTINE_PURGE_INTERVAL_MS = 6 * 3_600_000
 // Destroying a browser that hangs must not hold the session (or the shutdown) for ever
 const CALL_TIMEOUT_MS = 15_000
+// What the shutdown gives all the clients to come down; a browser still up then ends with the process
+export const SHUTDOWN_SESSIONS_MS = 4000
+// What it then gives the rows that could not be written before
+export const SHUTDOWN_SAVE_MS = 1000
 const REDIS_TIMEOUT_MS = 5000
 const DB_TIMEOUT_MS = 5000
 const SCAN_COUNT = 200
@@ -233,20 +237,38 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
     for (const timer of this.retryTimers.values()) clearTimeout(timer)
     this.retryTimers.clear()
     // Through the queue of each session, behind a start or a drop that is in flight
-    await Promise.all(
-      [...this.runtimes].map(([id, runtime]) =>
-        this.exclusive(id, () => this.teardown(id, runtime))
+    // Bounded: a browser that will not close must not keep the `seq` bounds from being saved
+    try {
+      await withTimeout(
+        Promise.all(
+          [...this.runtimes].map(([id, runtime]) =>
+            this.exclusive(id, () => this.teardown(id, runtime))
+          )
+        ),
+        SHUTDOWN_SESSIONS_MS,
+        'sessions shutdown'
       )
-    )
+    } catch (error: unknown) {
+      this.logger.error(`Not every session came down (${errorKind(error)})`)
+    }
     this.runtimes.clear()
-    // One last try for the rows that are behind: after this process nobody remembers them
-    await Promise.all(
-      [...this.unsaved.keys()].map(id =>
-        this.exclusive(id, async () => {
-          await this.save(id, {})
-        })
+    // One last try for the rows that are behind: after this process nobody remembers them. Bounded
+    // too: a session whose teardown was left behind still holds its queue
+    try {
+      await withTimeout(
+        Promise.all(
+          [...this.unsaved.keys()].map(id =>
+            this.exclusive(id, async () => {
+              await this.save(id, {})
+            })
+          )
+        ),
+        SHUTDOWN_SAVE_MS,
+        'session rows shutdown'
       )
-    )
+    } catch (error: unknown) {
+      this.logger.error(`Not every session row was saved (${errorKind(error)})`)
+    }
     // Then the pipelines and the `seq` bounds, while the database is still open (Nest closes the
     // connections in `onApplicationShutdown`, after every `beforeApplicationShutdown`)
     await this.pipeline.closeAll()
@@ -1344,16 +1366,19 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
     const client = this.redis.client
     // `events:<id>` is the replay stream: it holds whole events, message bodies included
     const keys = [`seq:${id}`, streamKey(id)]
-    let cursor = '0'
-    do {
-      const [next, found] = await withTimeout(
-        client.scan(cursor, 'MATCH', `dedupe:${id}:*`, 'COUNT', SCAN_COUNT),
-        REDIS_TIMEOUT_MS,
-        'redis scan'
-      )
-      cursor = next
-      keys.push(...found)
-    } while (cursor !== '0')
+    // The dedupe keys, and the parked events, which hold message content
+    for (const pattern of [`dedupe:${id}:*`, `parked:${id}:*`]) {
+      let cursor = '0'
+      do {
+        const [next, found] = await withTimeout(
+          client.scan(cursor, 'MATCH', pattern, 'COUNT', SCAN_COUNT),
+          REDIS_TIMEOUT_MS,
+          'redis scan'
+        )
+        cursor = next
+        keys.push(...found)
+      } while (cursor !== '0')
+    }
     await withTimeout(client.del(...keys), REDIS_TIMEOUT_MS, 'redis del')
   }
 }

@@ -2,6 +2,7 @@ import type { z } from 'zod'
 
 import { isBase64Blob } from '../common/lib/base64.js'
 import { stripNul } from '../common/lib/nul.js'
+import { leafIssues } from '../common/lib/zod-issues.js'
 import { MessageDto as MessageSchema } from '../types/dto.js'
 import type {
   BatteryInfoDto,
@@ -717,7 +718,8 @@ export function mapPollVote(source: PollVoteSource): PollVoteDto {
 // ---- Contact -----------------------------------------------------------------------------------
 
 // WhatsApp Web's contact model does not always carry the flags (`isEnterprise` and `statusMute` are
-// copied from it as they come), and a missing flag means the contact is not that: false
+// copied from it as they come), and a missing flag means the contact is not that: false, except
+// `isUser` and `isGroup`, which the server of the id tells
 type ContactFlag =
   | 'isBusiness'
   | 'isEnterprise'
@@ -758,10 +760,11 @@ export function mapContact(source: ContactSource): ContactDto {
       source.verifiedLevel !== null && { verifiedLevel: String(source.verifiedLevel) }),
     isBusiness: source.isBusiness ?? false,
     isEnterprise: source.isEnterprise ?? false,
-    isGroup: source.isGroup ?? false,
+    // the server of the id tells a group from a user; nothing in the id tells whether it is me
+    isGroup: source.isGroup ?? isGroupId(serializeId(source.id)),
     isMe: source.isMe ?? false,
     isMyContact: source.isMyContact ?? false,
-    isUser: source.isUser ?? false,
+    isUser: source.isUser ?? isUserId(serializeId(source.id)),
     isWAContact: source.isWAContact ?? false,
     isBlocked: source.isBlocked ?? false,
     statusMute: source.statusMute ?? false
@@ -847,18 +850,9 @@ const CHAT_FIELDS = ['name'] as const satisfies readonly (keyof ChatSource)[]
 
 // The last message of a chat is shown only when it fits its schema: one odd message must not
 // turn a listing of every chat into a 500 (ADR 0006). The message stays in `messages` and the events.
-// The fields (never the values) a schema rejected, looking inside a union too, where the issue holds the
-// issues of every branch
+// The fields (never the values) a schema rejected, each once
 export function failedFields(error: z.ZodError): string[] {
-  const names = new Set<string>()
-  const visit = (issues: readonly z.core.$ZodIssue[]): void => {
-    for (const issue of issues) {
-      if (issue.code === 'invalid_union') for (const branch of issue.errors) visit(branch)
-      else names.add(issue.path.join('.') || '(root)')
-    }
-  }
-  visit(error.issues)
-  return [...names]
+  return [...new Set(leafIssues(error).map(issue => issue.path.join('.') || '(root)'))]
 }
 
 function mapTolerantMessage(
@@ -878,13 +872,29 @@ function mapTolerantMessage(
   return undefined
 }
 
+const isGroupId = (id: string): boolean => id.endsWith('@g.us')
+const isUserId = (id: string): boolean => id.endsWith('@c.us') || id.endsWith('@lid')
+
+// WhatsApp Web writes the end of a mute in `muteExpiration`: -1 for one without an end, 0 for none
+const MUTED_FOR_EVER = -1
+
+const isMutedUntil = (expiration: number | null | undefined): boolean =>
+  expiration === MUTED_FOR_EVER ||
+  (typeof expiration === 'number' && expiration * 1000 > Date.now())
+
+// Only a time goes out: the marker of a mute without an end is not one (`isMuted` says it)
+const muteExpirationOf = (expiration: number | null | undefined): { muteExpiration?: number } =>
+  typeof expiration === 'number' && isUsableUnixTime(expiration)
+    ? { muteExpiration: expiration }
+    : {}
+
 export function mapChat(source: ChatSource, options: MessageMapOptions): ChatDto {
   const chat: ChatDto = {
     ...(pick(source, CHAT_FIELDS) as ChatDto),
     id: serializeId(source.id),
     // a group chat id is on the g.us server, so a missing flag is still known
-    isGroup: source.isGroup ?? serializeId(source.id).endsWith('@g.us'),
-    isMuted: source.isMuted ?? false,
+    isGroup: source.isGroup ?? isGroupId(serializeId(source.id)),
+    isMuted: source.isMuted ?? isMutedUntil(source.muteExpiration),
     unreadCount: source.unreadCount ?? 0,
     pinned: source.pinned ?? false,
     archived: source.archived ?? false,
@@ -892,13 +902,7 @@ export function mapChat(source: ChatSource, options: MessageMapOptions): ChatDto
     isLocked: source.isLocked ?? false,
     timestamp: usableChatTime(source.timestamp)
   }
-  if (
-    source.muteExpiration !== undefined &&
-    source.muteExpiration !== null &&
-    isUsableUnixTime(source.muteExpiration)
-  ) {
-    chat.muteExpiration = source.muteExpiration
-  }
+  Object.assign(chat, muteExpirationOf(source.muteExpiration))
   const lastMessage = source.lastMessage
     ? mapTolerantMessage(source.lastMessage, options)
     : undefined
@@ -958,8 +962,7 @@ export interface ChannelSource extends Omit<
 const CHANNEL_FIELDS = [
   'name',
   'description',
-  'timestamp',
-  'muteExpiration'
+  'timestamp'
 ] as const satisfies readonly (keyof ChannelSource)[]
 
 export function mapChannel(source: ChannelSource, options: MessageMapOptions): ChannelDto {
@@ -970,7 +973,8 @@ export function mapChannel(source: ChannelSource, options: MessageMapOptions): C
     isGroup: source.isGroup ?? false,
     isReadOnly: source.isReadOnly ?? false,
     unreadCount: source.unreadCount ?? 0,
-    isMuted: source.isMuted ?? false
+    isMuted: source.isMuted ?? isMutedUntil(source.muteExpiration),
+    ...muteExpirationOf(source.muteExpiration)
   }
   const lastMessage = source.lastMessage
     ? mapTolerantMessage(source.lastMessage, options)

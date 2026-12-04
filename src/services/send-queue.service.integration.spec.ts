@@ -323,6 +323,36 @@ describe('send queue (integration)', () => {
       aside.mockRestore()
     }, 15_000)
 
+    it('lets the other chats pass while one waits long for its own pacing, in its order', async () => {
+      const service = await boot()
+      holdFirstColdSend(OTHER_CHAT, 5500, 'per_chat_per_minute')
+
+      await service.submit(text('lento 1', { chatId: OTHER_CHAT }))
+      await service.submit(text('lento 2', { chatId: OTHER_CHAT }))
+      await service.submit(text('tibio'))
+
+      await until(() => sentBodies().includes('tibio'))
+      expect(sentBodies()).toEqual(['tibio'])
+      await until(() => sentBodies().length === 3, 10_000)
+      expect(sentBodies()).toEqual(['tibio', 'lento 1', 'lento 2'])
+    }, 20_000)
+
+    it('sends a paced reply from the lane when Redis refuses to move it out', async () => {
+      const service = await boot()
+      holdFirstColdSend(CHAT, 5500, 'per_chat_interval')
+      const refused = jest
+        .spyOn(Job.prototype, 'moveToDelayed')
+        .mockRejectedValue(new Error('OOM command not allowed'))
+      try {
+        await service.submit(text('pausado'))
+        await until(() => sentBodies().includes('pausado'), 12_000)
+      } finally {
+        refused.mockRestore()
+      }
+
+      expect(published.some(item => item.event === 'message_failed')).toBe(false)
+    }, 20_000)
+
     it('still blocks the lane for a delay of the whole session, which every send shares', async () => {
       const service = await boot()
       holdFirstColdSend(CHAT, 400, 'session_per_minute')

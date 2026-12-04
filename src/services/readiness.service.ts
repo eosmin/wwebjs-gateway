@@ -45,6 +45,10 @@ export class ReadinessService {
     this.stopping = true
   }
 
+  get shuttingDown(): boolean {
+    return this.stopping
+  }
+
   // No dependency is probed: the process answering is the signal
   liveness(): Promise<HealthResultDto> {
     return this.run([])

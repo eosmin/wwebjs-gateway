@@ -30,7 +30,7 @@ Reading a channel as a chat is `chats.get`, and marking it as seen is `chats.see
 
 ## Reads
 
-- **`channels.list`** is the channels WhatsApp Web has loaded (followed or owned); **`channels.get`** answers one and `404 CHAT_NOT_FOUND` for a chat that is not a channel. It has no wwebjs symbol of its own (`gateway: true`): it filters `chats.get`. A channel has `id`, `name`, `description`, `isReadOnly`, `unreadCount`, `timestamp`, `isMuted`, `muteExpiration` and `lastMessage`.
+- **`channels.list`** is the channels WhatsApp Web has loaded (followed or owned); **`channels.get`** answers one and `404 CHAT_NOT_FOUND` for a chat that is not a channel. It has no wwebjs symbol of its own (`gateway: true`): it filters `chats.get`. A channel has `id`, `name`, `description`, `isReadOnly`, `unreadCount`, `timestamp`, `isMuted`, `muteExpiration` (left out for a mute without an end, which is `isMuted: true`) and `lastMessage`.
 - **`channels.byInvite`** reads the channel of a link (`https://whatsapp.com/channel/<inviteCode>`) without following it. The route takes the code, not the link.
 - **`channels.search`** searches the directory: `searchText`, `countryCodes` (one comma-separated value, `MX,US`), `skipSubscribedNewsletters`, `view` and `limit` (at most 100). The directory needs the session to be ready and counts as WhatsApp traffic: do not call it in a loop.
 - **`channels.subscribers`** lists the subscribers that are in the account's contact list (`limit`, default 50, at most 1000) with their `role`; WhatsApp Web does not give the rest. It needs an admin account.

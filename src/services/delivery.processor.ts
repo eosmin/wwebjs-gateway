@@ -53,7 +53,10 @@ const MIN_LOCK_MS = 30_000
 // The lock covers the address check (5 s), the request and the write of the row, and BullMQ renews
 // it while the job runs; this is the margin before a job counts as stalled
 const LOCK_MARGIN_MS = 20_000
-const CLOSE_TIMEOUT_MS = 30_000
+// Short: an attempt cut here stalls and is made again (at least once), and the shutdown has 30 s in all
+const CLOSE_TIMEOUT_MS = 3000
+// So an attempt cut by more than one deploy is made again instead of ending as a dead letter
+const MAX_STALLS = 5
 const PING_EVENT = 'ping'
 // The write of an attempt is tried this many times in all, with a jittered pause between them (up to
 // 100 ms, doubling to 1.6 s: about 3 s of pauses at most). A database that hangs instead of failing
@@ -143,6 +146,7 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
     const worker = new Worker(DELIVERY_QUEUE_NAME, (job, token) => this.process(job, token), {
       connection: this.redis.client,
       concurrency: this.config.WEBHOOK_WORKER_CONCURRENCY,
+      maxStalledCount: MAX_STALLS,
       lockDuration: Math.max(MIN_LOCK_MS, this.config.WEBHOOK_TIMEOUT_MS + LOCK_MARGIN_MS)
     })
     // Backstop for what the attempt itself could not record (the database was down, the job stalled
@@ -159,6 +163,11 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
 
   // Before Redis closes. close() waits for the attempts in hand; one stuck must not hold the shutdown.
   async onModuleDestroy(): Promise<void> {
+    await this.stop()
+  }
+
+  // The shutdown calls it beside the other consumers; a second call does nothing
+  async stop(): Promise<void> {
     this.closing = true
     const worker = this.worker
     this.worker = undefined

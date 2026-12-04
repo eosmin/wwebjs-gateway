@@ -1,6 +1,6 @@
 import { FakeWhatsAppClient } from '../../tests/helpers/fake-whatsapp-client.js'
 import { ConflictError } from '../common/errors.js'
-import type { PolicyDecision } from '../types/send-policy.dto.js'
+import type { PolicyDecision, PolicyRule } from '../types/send-policy.dto.js'
 import { runWaCall } from '../whatsapp/wa-call.js'
 import * as waErrors from '../whatsapp/wa-errors.js'
 import {
@@ -39,6 +39,9 @@ const job = (overrides: Partial<SendJobData> = {}): SendJobData => ({
   ...overrides
 })
 
+// What the queue throws once a job is in the delayed set
+const LEFT = new Error('left the lane')
+
 describe('SendJobProcessor', () => {
   let client: FakeWhatsAppClient
   let ready: boolean
@@ -47,6 +50,7 @@ describe('SendJobProcessor', () => {
     recordBudgetSpent: jest.Mock
     markDispatched: jest.Mock
     clearDispatched: jest.Mock
+    leaveLane: jest.Mock
   } & SendJobHooks
   let signal: AbortController
 
@@ -68,7 +72,9 @@ describe('SendJobProcessor', () => {
     hooks = {
       recordBudgetSpent: jest.fn().mockResolvedValue(undefined),
       markDispatched: jest.fn(),
-      clearDispatched: jest.fn()
+      clearDispatched: jest.fn(),
+      // The queue moves the job by throwing; resolving means it could not
+      leaveLane: jest.fn().mockRejectedValue(LEFT)
     }
     signal = new AbortController()
   })
@@ -268,25 +274,65 @@ describe('SendJobProcessor', () => {
   })
 
   describe('a cold send held by the policy', () => {
-    it.each(['quiet_hours', 'cold_send_gap'] as const)(
-      'leaves the lane instead of waiting out %s, with the time it will wait',
+    const held = async (rule: PolicyRule, delayMs: number): Promise<SendJobDelayed> => {
+      admit.mockResolvedValueOnce({ decision: 'delay', delayMs, rule })
+
+      const error = await run(build(), job({ waitedMs: 1000 })).catch((thrown: unknown) => thrown)
+
+      expect(error).toBeInstanceOf(SendJobDelayed)
+      expect(error).toMatchObject({ delayMs })
+      expect(client.callsOf('sendMessage')).toHaveLength(0)
+      expect(hooks.markDispatched).not.toHaveBeenCalled()
+      return error as SendJobDelayed // reason: asserted above
+    }
+
+    it('leaves the lane instead of waiting out the cold gap, with the time it will wait', async () => {
+      const { waitedMs } = await held('cold_send_gap', 60_000)
+
+      // The time of the run itself (a few ms) is added to the 1000 ms already waited
+      expect(waitedMs).toBeGreaterThanOrEqual(61_000)
+      expect(waitedMs).toBeLessThan(62_000)
+    })
+
+    // Quiet hours are exempt from SEND_POLICY_MAX_WAIT_MS: counting the night as waited would end
+    // the send at the first other delay of the morning
+    it('does not count the hold of quiet hours as time waited', async () => {
+      const { waitedMs } = await held('quiet_hours', 8 * 3_600_000)
+
+      expect(waitedMs).toBeGreaterThanOrEqual(1000)
+      expect(waitedMs).toBeLessThan(2000)
+    })
+
+    it.each(['per_chat_interval', 'per_chat_per_minute'] as const)(
+      'leaves the lane for a long wait of one chat (%s), and counts it as waited',
       async rule => {
-        admit.mockResolvedValueOnce({ decision: 'delay', delayMs: 60_000, rule })
+        admit.mockResolvedValueOnce({ decision: 'delay', delayMs: 5001, rule })
 
-        const failure = await run(build(), job({ waitedMs: 1000 })).catch((error: unknown) => error)
+        await expect(run(build(), job({ waitedMs: 1000 }))).rejects.toBe(LEFT)
 
-        expect(failure).toBeInstanceOf(SendJobDelayed)
-        expect(failure).toMatchObject({ delayMs: 60_000 })
-        // The time of the run itself (a few ms) is added to the 1000 ms already waited
-        expect((failure as SendJobDelayed).waitedMs).toBeGreaterThanOrEqual(61_000)
-        expect((failure as SendJobDelayed).waitedMs).toBeLessThan(62_000)
+        const [delayMs, waitedMs] = hooks.leaveLane.mock.calls[0] as [number, number]
+        expect(delayMs).toBe(5001)
+        expect(waitedMs).toBeGreaterThanOrEqual(6001)
+        expect(waitedMs).toBeLessThan(7001)
         expect(client.callsOf('sendMessage')).toHaveLength(0)
-        expect(hooks.markDispatched).not.toHaveBeenCalled()
       }
     )
 
-    it.each(['session_per_minute', 'session_per_hour', 'per_chat_interval'] as const)(
-      'keeps the lane for %s',
+    // A Redis that refuses the move must not fail a reply that only had to wait
+    it('waits in the lane when the job cannot be moved out of it', async () => {
+      admit.mockResolvedValue({ decision: 'delay', delayMs: 60_000, rule: 'per_chat_interval' })
+      hooks.leaveLane.mockResolvedValue(undefined)
+
+      const pending = run(build()).catch((error: unknown) => error)
+      await new Promise(resolve => setTimeout(resolve, 10))
+      signal.abort()
+
+      expect(await pending).toBeInstanceOf(SendJobYield)
+      expect(hooks.leaveLane).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(['session_per_minute', 'per_chat_interval', 'per_chat_per_minute'] as const)(
+      'keeps the lane for a short wait (%s)',
       async rule => {
         admit
           .mockResolvedValueOnce({ decision: 'delay', delayMs: 20, rule })
@@ -296,6 +342,21 @@ describe('SendJobProcessor', () => {
 
         expect(result.outcome.ok).toBe(true)
         expect(admit).toHaveBeenCalledTimes(2)
+        expect(hooks.leaveLane).not.toHaveBeenCalled()
+      }
+    )
+
+    // A budget of the session holds every send, so leaving the lane would free nobody
+    it.each(['session_per_minute', 'session_per_hour', 'session_per_day'] as const)(
+      'keeps the lane for a long wait of the whole session (%s)',
+      async rule => {
+        admit.mockResolvedValue({ decision: 'delay', delayMs: 60_000, rule })
+
+        const pending = run(build()).catch((error: unknown) => error)
+        await new Promise(resolve => setTimeout(resolve, 10))
+        signal.abort()
+
+        expect(await pending).toBeInstanceOf(SendJobYield)
       }
     )
   })

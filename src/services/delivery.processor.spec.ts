@@ -1188,6 +1188,8 @@ describe('DeliveryProcessor', () => {
 
       expect(worker.name).toBe('webhook-deliveries')
       expect(worker.options['concurrency']).toBe(4)
+      // An attempt cut by a deploy, and by the next, is still made again
+      expect(worker.options['maxStalledCount']).toBe(5)
       expect(worker.options['lockDuration']).toBeGreaterThan(60000)
       expect(worker.options['connection']).toEqual({})
     })

@@ -102,6 +102,19 @@ A person, never the workflow. Do it when a build has passed the checks, or when 
 | error | `Redis connection error: … (N more since the last line)` | Redis does not answer. One line per connection every 30 s, not one per retry (ioredis retries about every 2 s); `N` counts the errors held back |
 | log | `Redis connection restored` | A connection that had failed is ready again; the queues and workers go on by themselves |
 
+## The weekly scan of the image
+
+`.github/workflows/image-scan.yml` (Mondays and by hand) builds the image of `main` with no layer cache and scans it with Trivy exactly as the `security-scan` job of a pull request does, with the same `.trivyignore`: a vulnerability published after the last pull request, or an accepted finding whose `exp:` date passed, shows up within a week. While a run of `main` does not pass, one issue, `Weekly image scan: failed`, stays open and each further failure is added to it as a comment; close it when a run passes. It publishes no image, and it says nothing about the image a server runs, which changes only when it is rebuilt and deployed.
+
+When it fails, read the log of the run:
+
+1. **A Debian package has a fix.** The weekly build already installs and upgrades from what Debian serves that day, so look at why apt did not bring the fix (the base digest in the `Dockerfile`, a package held back). The other way round is expected: pull requests reuse the apt layer of the ISO week (`APT_CACHE_BUST`), so a fix published in the middle of a week reaches their builds the next week. To get it onto a server sooner, build with a new value of `APT_CACHE_BUST` and deploy ([deploy-vps](deploy-vps.md)).
+2. **A Node package has a fix.** Update the dependency, or force the fixed version in the `overrides` of `pnpm-workspace.yaml`.
+3. **No fix can be installed.** An entry in `.trivyignore` with the reason, the decision of the owner and an `exp:` date.
+4. **The build, the setup of the scanner or the download of its database failed, or the run ran out of time.** Nothing was scanned: run it again from the **Actions** tab (**Run workflow**), and repair what broke if it fails twice.
+
+GitHub pauses scheduled workflows after 60 days without activity in the repository; re-enable it in the **Actions** tab.
+
 ## Alerts
 
 [`ops/prometheus-alerts.yml`](../ops/prometheus-alerts.yml) holds the rules. Put it under `rule_files:` of Prometheus and set the `job` of the `GatewayDown` rule to the name of your scrape job. Each rule has a `description` (what fires it and why that threshold) and an `action` (what to do first). The thresholds are small because the gateway is one instance with a few sessions; raise them with your volume. A test (`tests/ops/prometheus-alerts.spec.ts`) fails when a rule cites a series or label that [`metrics.md`](metrics.md) does not have, so a renamed metric cannot leave an alert that never fires.

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+
 import { Body, Controller, Get, HttpCode, Post } from '@nestjs/common'
 import { APP_PIPE } from '@nestjs/core'
 import type { NestFastifyApplication } from '@nestjs/platform-fastify'
@@ -56,7 +58,7 @@ class StatusController {
     scope: 'read',
     summary: 'Read the probe status',
     description: 'A gateway-native read with no body.',
-    errors: ['SESSION_NOT_READY', 'SESSION_ALREADY_EXISTS'],
+    errors: ['SESSION_NOT_READY', 'SESSION_ALREADY_EXISTS', 'QUEUE_UNAVAILABLE'],
     examples: { request: null, response: null },
     wwebjs: [],
     gateway: true
@@ -333,12 +335,35 @@ describe('setupDocs', () => {
     expect(JSON.stringify(operation?.requestBody)).not.toContain('example')
   })
 
-  it('leaves a route outside the registry as Nest generated it, plus the global 429', async () => {
+  // Every 503 of the gateway is a refusal that says when to come back
+  it('documents the Retry-After of a 503', async () => {
+    const responses = (await fetchDocument()).paths['/v1/probe/status']?.get?.responses
+
+    expect(responses?.['503']).toMatchObject({
+      headers: { 'Retry-After': { schema: { type: 'integer', minimum: 1 } } }
+    })
+    expect(responses?.['409']).not.toHaveProperty('headers')
+  })
+
+  it('leaves a route outside the registry as Nest generated it, plus the global 429 and 503', async () => {
     const operation = (await fetchDocument()).paths['/v1/plain']?.get
 
     expect(operation?.operationId).toBe('PlainController.plain')
     expect(operation).not.toHaveProperty('x-scope')
-    expect(Object.keys(operation?.responses ?? {})).toEqual(['200', '429'])
+    expect(Object.keys(operation?.responses ?? {})).toEqual(['200', '429', '503'])
+  })
+
+  it('does not advertise the refusal of a stopping gateway on the probes, which are exempt', () => {
+    const committed = JSON.parse(readFileSync('docs/openapi.json', 'utf8')) as {
+      paths: Record<string, { get?: { responses: Record<string, unknown> } }>
+    }
+
+    expect(JSON.stringify(committed.paths['/ready']?.get?.responses['503'])).toContain(
+      'HealthResultDto'
+    )
+    for (const path of ['/health', '/ready', '/metrics']) {
+      expect(JSON.stringify(committed.paths[path]?.get?.responses)).not.toContain('SHUTTING_DOWN')
+    }
   })
 
   it('does not mount /docs when ENABLE_DOCS is false', async () => {

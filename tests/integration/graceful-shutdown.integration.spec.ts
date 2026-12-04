@@ -166,6 +166,28 @@ describe('graceful shutdown (chaos)', () => {
     )
     // The send is held: the process is still draining it
     expect(gateway.hasExited()).toBe(false)
+    // No new work, over HTTP or over the socket, while the connections of the consumers stay open
+    const refused = await gateway.send(sessionId, 'too late')
+    expect(refused).toMatchObject({ status: 503, body: { error: { code: 'SHUTTING_DOWN' } } })
+    const command = (await socket
+      .timeout(5000)
+      .emitWithAck('command', { op: 'session.get', sessionId, params: {} })) as unknown
+    expect(command).toMatchObject({ ok: false, error: { code: 'SHUTTING_DOWN' } })
+    // A message that arrives after the flush, and what happens to it, wait for the next process
+    const kept = late('kept', 0)
+    await gateway.emitWhenPresent(sessionId, kept)
+    await gateway.emitWhenPresent(sessionId, {
+      event: 'message_reaction',
+      data: {
+        id: 'reaction-1',
+        orphan: 0,
+        read: false,
+        msgId: 'kept',
+        senderId: CHAT,
+        reaction: '+'
+      }
+    })
+    await gateway.untilUnemitted(sessionId, 1)
 
     await gateway.command({ cmd: 'release-sends' })
     const exit = await exiting
@@ -173,12 +195,25 @@ describe('graceful shutdown (chaos)', () => {
     expect(exit.code).toBe(0)
     expect(exit.tookMs).toBeLessThan(HARD_EXIT_MS)
     expect(pushed).toContain('message_sent')
+    expect(gateway.messageIds(sessionId)).toEqual([])
+    expect(gateway.events.map(event => event.event)).not.toContain('message_reaction')
     // The result of the drained send reaches the webhook: before the exit, or from the delivery
     // queue when the next process starts
-    await boot({ WEBHOOK_PRIVATE_HOST_ALLOWLIST: '127.0.0.1' })
+    const next = await boot({ WEBHOOK_PRIVATE_HOST_ALLOWLIST: '127.0.0.1' })
     await eventually(() => receiver.handled.some(received => received.event === 'message_sent'), {
       what: 'the webhook to receive message_sent',
       timeoutMs: 60_000
     })
+    await next.emitWhenPresent(sessionId, { event: 'ready', data: {} })
+    const names = (): string[] =>
+      next.events.filter(event => event.sessionId === sessionId).map(event => event.event)
+    await eventually(() => names().includes('message_reaction'), {
+      what: 'the reaction to follow its message',
+      timeoutMs: 60_000
+    })
+    expect(names().filter(name => name.startsWith('message') && name !== 'message_sent')).toEqual([
+      'message',
+      'message_reaction'
+    ])
   }, 240_000)
 })
