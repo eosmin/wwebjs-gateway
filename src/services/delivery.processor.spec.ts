@@ -18,7 +18,7 @@ import { REDACTED } from '../infra/logger/redaction.js'
 import { MetricsService } from '../infra/metrics/metrics.service.js'
 import type { RedisService } from '../infra/redis/redis.service.js'
 
-import type { DeliveryEnvelope } from './delivery-queue.service.js'
+import type { DeliveryEnvelope, DeliveryQueueService } from './delivery-queue.service.js'
 import { DeliveryAttemptFailed, DeliveryProcessor } from './delivery.processor.js'
 import type { WebhookService } from './webhook.service.js'
 
@@ -182,6 +182,7 @@ describe('DeliveryProcessor', () => {
     })
     const failUnqueued = jest.fn((_id: string, _error: string) => Promise.resolve())
     const metrics = new MetricsService()
+    const abandoned = new Set<string>()
     const config = parseEnv({
       ...TEST_ENV,
       WEBHOOK_PRIVATE_HOST_ALLOWLIST: LOOPBACK,
@@ -193,14 +194,28 @@ describe('DeliveryProcessor', () => {
       { client: {} } as unknown as RedisService,
       { require } as unknown as WebhookService,
       { findById, recordAttempt, failUnqueued } as unknown as DeliveriesRepository,
-      metrics
+      metrics,
+      {
+        takeAbandoned: (jobId: string) => abandoned.delete(jobId)
+      } as unknown as DeliveryQueueService
     )
-    return { processor, require, row, attempts, findById, recordAttempt, failUnqueued, metrics }
+    return {
+      abandoned,
+      processor,
+      require,
+      row,
+      attempts,
+      findById,
+      recordAttempt,
+      failUnqueued,
+      metrics
+    }
   }
 
   const job = (
     overrides: { data?: unknown; attemptsMade?: number; attempts?: number } = {}
   ): Parameters<DeliveryProcessor['process']>[0] => ({
+    id: 'd1_job',
     data: overrides.data ?? { deliveryId: 'd1', webhookId: 'w1', envelope: envelope() },
     attemptsMade: overrides.attemptsMade ?? 0,
     opts: { attempts: overrides.attempts ?? 3 },
@@ -211,6 +226,33 @@ describe('DeliveryProcessor', () => {
     const values = (await metrics.metrics.webhookDeliveries.get()).values
     return Object.fromEntries(values.map(v => [String(v.labels['result']), v.value]))
   }
+
+  // The add was not confirmed in time and its caller was told it failed: the row is a dead letter,
+  // and a retry sends it. The job that lands late must not send it too.
+  it('drops a job whose add was given up, without reading anything and without a request', async () => {
+    const { processor, abandoned, require, findById, attempts } = setup()
+    abandoned.add('d1_job')
+
+    await expect(processor.process(job())).resolves.toBe('dropped')
+
+    expect(received).toHaveLength(0)
+    expect(require).not.toHaveBeenCalled()
+    expect(findById).not.toHaveBeenCalled()
+    expect(attempts).toHaveLength(0)
+  })
+
+  // The worker can take the job before the time limit of its add runs out
+  it('asks again just before the request, for an add given up while the job was being read', async () => {
+    const { processor, abandoned, findById, row } = setup()
+    findById.mockImplementationOnce(() => {
+      abandoned.add('d1_job')
+      return Promise.resolve(row.current as WebhookDelivery | null)
+    })
+
+    await expect(processor.process(job())).resolves.toBe('dropped')
+
+    expect(received).toHaveLength(0)
+  })
 
   describe('the limit per webhook', () => {
     const limited = { WEBHOOK_MAX_CONCURRENT_PER_WEBHOOK: '1' }

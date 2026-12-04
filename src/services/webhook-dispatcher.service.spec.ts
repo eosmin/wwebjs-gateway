@@ -425,6 +425,14 @@ describe('WebhookDispatcherService', () => {
       expect(ctx.enqueue).toHaveBeenCalledTimes(2)
     })
 
+    it('tells the queue that a delivery has no row, so a late job is not withdrawn', async () => {
+      const ctx = setup()
+      ctx.forEvent.mockResolvedValue([webhook('w1')])
+      ctx.create.mockRejectedValueOnce(new Error('db down'))
+      await dispatched(ctx, event())
+      expect(ctx.enqueue.mock.calls[0]?.[1]).toMatchObject({ unlogged: true })
+    })
+
     it('does not mark a row that was never stored', async () => {
       const ctx = setup()
       ctx.forEvent.mockResolvedValue([webhook('w1')])

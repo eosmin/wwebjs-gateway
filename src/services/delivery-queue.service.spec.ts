@@ -141,6 +141,84 @@ describe('DeliveryQueueService', () => {
       expect(remove).toHaveBeenCalledTimes(1)
     })
 
+    // A worker that is idle takes the late job before the removal lands: the processor asks first
+    it('marks the late job abandoned, so the worker does not send it', async () => {
+      const { service } = setup()
+      await service.enqueue(JOB)
+      opened().add.mockImplementationOnce(() => new Promise(() => undefined))
+
+      const outcome = service.enqueue({ ...JOB, deliveryId: 'd2' }).catch((error: unknown) => error)
+      await jest.advanceTimersByTimeAsync(5000)
+      await outcome
+
+      const jobId = (opened().add.mock.calls[1]?.[2] as { jobId: string }).jobId
+      expect(service.takeAbandoned(jobId)).toBe(true)
+      // Taken once: the mark does not outlive the job that was dropped for it
+      expect(service.takeAbandoned(jobId)).toBe(false)
+    })
+
+    it('forgets the mark once the late job was removed', async () => {
+      const { service } = setup()
+      await service.enqueue(JOB)
+      let land: (job: { remove: () => Promise<void> }) => void = () => undefined
+      const late = new Promise<{ remove: () => Promise<void> }>(resolve => {
+        land = resolve
+      })
+      opened().add.mockImplementationOnce(() => late as unknown as Promise<void>)
+
+      const outcome = service.enqueue({ ...JOB, deliveryId: 'd2' }).catch((error: unknown) => error)
+      await jest.advanceTimersByTimeAsync(5000)
+      await outcome
+      const jobId = (opened().add.mock.calls[1]?.[2] as { jobId: string }).jobId
+      land({ remove: () => Promise.resolve() })
+      await jest.advanceTimersByTimeAsync(0)
+
+      expect(service.takeAbandoned(jobId)).toBe(false)
+    })
+
+    it('keeps the mark when the removal fails because a worker holds the job', async () => {
+      const { service } = setup()
+      await service.enqueue(JOB)
+      let land: (job: { remove: () => Promise<void> }) => void = () => undefined
+      const late = new Promise<{ remove: () => Promise<void> }>(resolve => {
+        land = resolve
+      })
+      opened().add.mockImplementationOnce(() => late as unknown as Promise<void>)
+
+      const outcome = service.enqueue({ ...JOB, deliveryId: 'd2' }).catch((error: unknown) => error)
+      await jest.advanceTimersByTimeAsync(5000)
+      await outcome
+      const jobId = (opened().add.mock.calls[1]?.[2] as { jobId: string }).jobId
+      land({ remove: () => Promise.reject(new Error('locked')) })
+      await jest.advanceTimersByTimeAsync(0)
+
+      expect(service.takeAbandoned(jobId)).toBe(true)
+    })
+
+    // Without a dead letter there is nothing to retry from: the late job is the only copy of the event
+    it('leaves a job whose delivery has no row to be sent when it lands', async () => {
+      const { service } = setup()
+      await service.enqueue(JOB)
+      const remove = jest.fn(() => Promise.resolve())
+      let land: (job: { remove: () => Promise<void> }) => void = () => undefined
+      const late = new Promise<{ remove: () => Promise<void> }>(resolve => {
+        land = resolve
+      })
+      opened().add.mockImplementationOnce(() => late as unknown as Promise<void>)
+
+      const outcome = service
+        .enqueue({ ...JOB, deliveryId: 'd2' }, { unlogged: true })
+        .catch((error: unknown) => error)
+      await jest.advanceTimersByTimeAsync(5000)
+      await outcome
+      const jobId = (opened().add.mock.calls[1]?.[2] as { jobId: string }).jobId
+      land({ remove })
+      await jest.advanceTimersByTimeAsync(0)
+
+      expect(remove).not.toHaveBeenCalled()
+      expect(service.takeAbandoned(jobId)).toBe(false)
+    })
+
     // The repeat of a held run adds the same job id: removing the late one would remove that one too
     it('leaves a `once` job that lands late where it is', async () => {
       const { service } = setup()

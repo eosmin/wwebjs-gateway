@@ -237,7 +237,11 @@ export class WebhookDispatcherService implements OnModuleInit, OnModuleDestroy {
     try {
       await this.queue.enqueue(
         { deliveryId, webhookId: webhook.id, envelope },
-        { inlineMedia: webhook.mediaMode === 'inline', ...(held ? { once: true } : {}) }
+        {
+          inlineMedia: webhook.mediaMode === 'inline',
+          ...(held ? { once: true } : {}),
+          ...(stored ? {} : { unlogged: true })
+        }
       )
     } catch (error: unknown) {
       // A held event is still in its queue: the run is repeated and the row stays pending

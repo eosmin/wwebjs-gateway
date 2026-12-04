@@ -114,6 +114,9 @@ export class DeliveryQueueService implements OnModuleDestroy {
   private readonly logger = new Logger(DeliveryQueueService.name)
   // Opened by the first use, so building the module touches no Redis
   private queue: Queue<DeliveryJobData> | undefined
+  // Jobs whose add was not confirmed in time and whose delivery was left as a dead letter: they must
+  // not send if they landed. One instance by design, so memory.
+  private readonly abandoned = new Set<string>()
 
   constructor(
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -125,9 +128,11 @@ export class DeliveryQueueService implements OnModuleDestroy {
   // it is (see `jobStates`) and ends in a part that is new each time. `once` is the exception, for
   // the dispatcher of a held event: it repeats its run, and while the job of the run before is kept
   // the delivery gets no second one.
+  // `unlogged` says the delivery has no row: there is no dead letter to retry from, so a job that
+  // lands late is the only copy of the event and is sent.
   async enqueue(
     data: DeliveryJobData,
-    options: { inlineMedia?: boolean; once?: boolean } = {}
+    options: { inlineMedia?: boolean; once?: boolean; unlogged?: boolean } = {}
   ): Promise<void> {
     // `deliveryIdOf` splits the id of the job at the first separator
     if (data.deliveryId === '' || /[_:]/.test(data.deliveryId)) {
@@ -144,8 +149,9 @@ export class DeliveryQueueService implements OnModuleDestroy {
       : options.inlineMedia === true
         ? INLINE_FAILED_KEPT_SECONDS
         : FAILED_KEPT_SECONDS
+    const jobId = `${data.deliveryId}${JOB_ID_SEPARATOR}${options.once === true ? ONCE_ID : randomUUID()}`
     const adding = this.open().add(DELIVER_JOB_NAME, data, {
-      jobId: `${data.deliveryId}${JOB_ID_SEPARATOR}${options.once === true ? ONCE_ID : randomUUID()}`,
+      jobId,
       attempts: this.config.WEBHOOK_MAX_ATTEMPTS,
       backoff: { type: 'exponential', delay: this.config.WEBHOOK_BACKOFF_MS },
       removeOnComplete: { age: credential ? CREDENTIAL_KEPT_SECONDS : COMPLETED_KEPT_SECONDS },
@@ -156,12 +162,31 @@ export class DeliveryQueueService implements OnModuleDestroy {
     } catch (error: unknown) {
       if (!(error instanceof WhatsAppError)) throw error
       // The add cannot be cancelled and may still land: the caller is told it failed (the delivery is
-      // marked failed), so a job that lands late is withdrawn, best effort, and never delivers behind it
-      // (not a `once` job: the repeat of the run would find it, and the removal would then take away
-      // the only job of the delivery)
-      if (options.once !== true) void adding.then(job => job.remove()).catch(() => undefined)
+      // marked failed), so a job that lands late is abandoned and never delivers behind it (not a
+      // `once` job: the repeat of the run would find it, and it is the only job of the delivery)
+      if (options.once !== true && options.unlogged !== true) this.abandon(jobId, adding)
       throw new QueueUnconfirmedError({ cause: error })
     }
+  }
+
+  // Asked by the processor before it sends: a worker can take a late job before its removal does.
+  // True once: the processor drops the job it is told about
+  takeAbandoned(jobId: string): boolean {
+    return this.abandoned.delete(jobId)
+  }
+
+  private abandon(jobId: string, adding: Promise<{ remove: () => Promise<void> }>): void {
+    this.abandoned.add(jobId)
+    void adding.then(
+      job =>
+        job.remove().then(
+          () => this.abandoned.delete(jobId),
+          // A worker holds it: the mark stays until the processor drops it
+          () => undefined
+        ),
+      // The add failed after all: there is no job
+      () => this.abandoned.delete(jobId)
+    )
   }
 
   // The state of the job of every delivery the queue holds, by delivery id. It reads the ids of the
