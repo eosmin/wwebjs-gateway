@@ -3,7 +3,8 @@ import { join, resolve, sep } from 'node:path'
 
 // The saved login of a session is the folder LocalAuth keeps in WWEBJS_DATA_PATH (`session-<id>`).
 // This module moves it aside and removes it for good only after a waiting time, and needs no browser
-// and no client. It never deletes a login: a login that WhatsApp did not really revoke (a network
+// and no client. (The only folder it removes at once is the empty profile a probe left behind.) It
+// never deletes a login: a login that WhatsApp did not really revoke (a network
 // fault looked like one) can be put back by moving the folder again.
 
 const SESSION_ID = /^[-_\w]{1,64}$/
@@ -13,6 +14,8 @@ export const DAY_MS = 86_400_000
 // The login of a session that was deleted is `removed-session-<id>-<ms>`: it is kept and purged the same
 // way, but it is not an automatic quarantine of a session that may exist again under that id.
 const QUARANTINED = /^(removed-)?session-([-_\w]{1,64})-(\d{10,})$/
+// The profile folder of a stale-login probe: exactly the id the session manager gives one
+const PROBE_PROFILE = /^session-(probe-[0-9a-f]{12})$/
 
 export const isSessionId = (id: string): boolean => SESSION_ID.test(id)
 
@@ -127,6 +130,35 @@ export async function purgeExpiredQuarantine(
   for (const entry of await quarantined(dataPath)) {
     if (now.getTime() - entry.at < ttlMs) continue
     await rm(entry.path, { recursive: true, force: true })
+    removed++
+  }
+  return removed
+}
+
+// Removes the throwaway profiles that a probe left behind (the gateway died while it ran). They
+// hold no account. A folder that a session row claims is a login and stays: the prefix was not always
+// reserved. Younger than `maxAgeMs` it may be the one of a probe that is running.
+export async function sweepProbeProfiles(
+  dataPath: string,
+  maxAgeMs: number,
+  sessionIds: readonly string[],
+  now: Date = new Date()
+): Promise<number> {
+  const claimed = new Set(sessionIds.map(id => id.toLowerCase()))
+  const root = resolve(dataPath)
+  let names: string[]
+  try {
+    names = await readdir(root)
+  } catch {
+    return 0
+  }
+  let removed = 0
+  for (const name of names) {
+    const id = PROBE_PROFILE.exec(name)?.[1]
+    const path = join(root, name)
+    if (id === undefined || claimed.has(id) || !(await isRealDirectory(path))) continue
+    if (now.getTime() - (await stat(path)).mtimeMs < maxAgeMs) continue
+    await rm(path, { recursive: true, force: true })
     removed++
   }
   return removed

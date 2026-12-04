@@ -8,6 +8,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -20,6 +21,7 @@ import {
   purgeExpiredQuarantine,
   quarantineSavedLogin,
   restoreSavedLogin,
+  sweepProbeProfiles,
   wasQuarantinedWithin
 } from './saved-login.js'
 
@@ -279,5 +281,74 @@ describe('restoreSavedLogin', () => {
     } finally {
       rmSync(outside, { recursive: true, force: true })
     }
+  })
+})
+
+describe('sweepProbeProfiles', () => {
+  const HOUR_MS = 3_600_000
+  const seedFolder = (name: string, ageMs: number): string => {
+    const dir = join(dataPath, name)
+    mkdirSync(join(dir, 'Default'), { recursive: true })
+    const at = new Date(NOW.getTime() - ageMs)
+    utimesSync(dir, at, at)
+    return dir
+  }
+  const sweep = (claimed: string[] = []): Promise<number> =>
+    sweepProbeProfiles(dataPath, HOUR_MS, claimed, NOW)
+
+  it('removes a probe profile left behind for longer than the age', async () => {
+    const left = seedFolder('session-probe-0123456789ab', 2 * HOUR_MS)
+
+    await expect(sweep()).resolves.toBe(1)
+
+    expect(existsSync(left)).toBe(false)
+  })
+
+  it('keeps a probe profile that is young: a probe may be using it', async () => {
+    const young = seedFolder('session-probe-0123456789ab', HOUR_MS / 2)
+
+    await expect(sweep()).resolves.toBe(0)
+
+    expect(existsSync(young)).toBe(true)
+  })
+
+  // The prefix was not reserved before: a session may have exactly this id, and it holds an account
+  it.each([['probe-0123456789ab'], ['PROBE-0123456789AB']])(
+    'keeps the folder of a session row with the id %s',
+    async id => {
+      const login = seedFolder('session-probe-0123456789ab', 2 * HOUR_MS)
+
+      await expect(sweep([id])).resolves.toBe(0)
+
+      expect(existsSync(login)).toBe(true)
+    }
+  )
+
+  it.each([
+    ['session-line-1'],
+    ['session-probe-line'],
+    ['session-probe-0123456789ab-2'],
+    ['session-probe-0123456789abc'],
+    ['removed-session-probe-0123456789ab'],
+    ['probe-0123456789ab']
+  ])('never touches %s', async name => {
+    const other = seedFolder(name, 2 * HOUR_MS)
+
+    await expect(sweep()).resolves.toBe(0)
+
+    expect(existsSync(other)).toBe(true)
+  })
+
+  it('does not follow a link that has the name of a probe profile', async () => {
+    const target = seedFolder('session-line-1', 2 * HOUR_MS)
+    symlinkSync(target, join(dataPath, 'session-probe-0123456789ab'))
+
+    await expect(sweep()).resolves.toBe(0)
+
+    expect(existsSync(join(target, 'Default'))).toBe(true)
+  })
+
+  it('finds nothing in a data folder that is not there', async () => {
+    await expect(sweepProbeProfiles(join(dataPath, 'missing'), HOUR_MS, [], NOW)).resolves.toBe(0)
   })
 })

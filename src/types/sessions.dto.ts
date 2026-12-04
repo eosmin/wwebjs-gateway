@@ -10,6 +10,11 @@ export const SessionId = z
   .regex(/^[-_\w]{1,64}$/)
   .describe('Id of the session: letters, digits, "-" and "_", up to 64 characters')
 
+// `probe-<random>` names the throwaway profile of the stale-login probe, which is deleted when the
+// probe ends and swept at boot, so no new session may take it. Only creation refuses it: a session
+// made before can still be read and deleted. Any case, since some file systems ignore it.
+const RESERVED_ID = /^probe-/i
+
 export const SessionIdParams = z.strictObject({ sessionId: SessionId })
 export class SessionIdParamsDto extends createZodDto(SessionIdParams) {}
 
@@ -51,7 +56,9 @@ export const SessionSettingsInput = z.strictObject({
 export type SessionSettingsInput = z.infer<typeof SessionSettingsInput>
 
 export const CreateSessionBody = z.strictObject({
-  id: SessionId,
+  id: SessionId.refine(id => !RESERVED_ID.test(id), 'The prefix "probe-" is reserved').describe(
+    'Id of the session: letters, digits, "-" and "_", up to 64 characters; it cannot start with "probe-"'
+  ),
   name: z.string().trim().min(1).max(100).optional().describe('Label of the session'),
   autoStart: z.boolean().optional().describe('Start the session at every boot; defaults to true'),
   settings: SessionSettingsInput.optional()
