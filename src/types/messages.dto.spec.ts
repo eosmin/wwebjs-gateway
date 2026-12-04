@@ -157,3 +157,19 @@ describe('the type of an inline media source', () => {
     expect(result.error?.issues[0]?.path.join('.')).toContain('mimetype')
   })
 })
+
+// The sends that carry media take bodies of tens of MiB, and an event is one of their types: its dates
+// must be refused by their length before the date expression runs over them
+describe('the event dates', () => {
+  const event = { to: text.to, type: 'event', name: 'e', startTime: '2030-01-01T00:00:00.000Z' }
+  const dated = (length: number): string => `2030-01-01T00:00:00.${'1'.repeat(length - 21)}Z`
+
+  it.each(['startTime', 'endTime'])('accepts %s up to 64 characters and no longer', field => {
+    expect(SendMessageBody.safeParse({ ...event, [field]: dated(64) }).success).toBe(true)
+    expect(SendMessageBody.safeParse({ ...event, [field]: dated(65) }).success).toBe(false)
+  })
+
+  it.each(['startTime', 'endTime'])('still refuses a %s that is not a date', field => {
+    expect(SendMessageBody.safeParse({ ...event, [field]: 'tomorrow' }).success).toBe(false)
+  })
+})

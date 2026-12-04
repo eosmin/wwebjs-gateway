@@ -1,5 +1,6 @@
 import type { z } from 'zod'
 
+import { isBase64Blob } from '../common/lib/base64.js'
 import { stripNul } from '../common/lib/nul.js'
 import { MessageDto as MessageSchema } from '../types/dto.js'
 import type {
@@ -146,8 +147,6 @@ type WithIds<D, K extends keyof D> = Omit<D, K> & { [P in K]: IdLike }
 // ---- raw and origin (TDD §6.6.1) ---------------------------------------------------------------
 
 const RAW_MAX_DEPTH = 8
-// Plain, URL-safe or line-broken (MIME) base64, with or without a `data:` URI prefix
-const BASE64_BLOB = /^(?:data:[^,]*;base64,)?[A-Za-z0-9+/_\r\n-]+={0,2}$/
 
 const omitted = (bytes: number): string => `[omitted:${bytes}]`
 
@@ -166,7 +165,7 @@ function sanitizeValue(
       return value.toString()
     case 'string': {
       const bytes = Buffer.byteLength(value)
-      return bytes > maxFieldBytes && BASE64_BLOB.test(value) ? omitted(bytes) : value
+      return bytes > maxFieldBytes && isBase64Blob(value) ? omitted(bytes) : value
     }
     case 'object':
       break
