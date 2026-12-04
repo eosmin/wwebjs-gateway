@@ -182,7 +182,9 @@ describe('send policy (integration)', () => {
 
       // The flag lapsed by itself: its entry in the index goes at the next listing
       await redis.client.del(`policy:unreachable:${sessionId}:b@c.us`)
-      await redis.client.zadd(`policy:unreachable-index:${sessionId}`, Date.now() - 1, 'b@c.us')
+      // Seconds in the past: Redis dates the listing with its own clock, not with the one of the test
+      const lapsed = Date.now() - 10_000
+      await redis.client.zadd(`policy:unreachable-index:${sessionId}`, lapsed, 'b@c.us')
       expect(await store.listUnreachable(sessionId, 10)).toEqual([])
     })
 

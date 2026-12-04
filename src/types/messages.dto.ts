@@ -146,11 +146,16 @@ export const MediaSource = z.union([
 
 export type MediaSource = z.infer<typeof MediaSource>
 
+// A date of an event. The sends take bodies of tens of MiB, so the length is refused first, and for
+// good: the date expression repeats over the fraction of a second, and over a huge one it can run out
+// of stack (see common/lib/base64.ts)
+const EventDate = z.string().max(64, { abort: true }).check(z.iso.datetime())
+
 // What defines a scheduled event, for sending one and for editing one
 export const EventFields = {
   name: z.string().min(1).max(255),
-  startTime: z.iso.datetime(),
-  endTime: z.iso.datetime().optional(),
+  startTime: EventDate,
+  endTime: EventDate.optional(),
   description: z.string().max(2048).optional(),
   location: z.string().max(255).optional(),
   // Sending a call link needs a WhatsApp Web module that no longer exists: voice and video are refused

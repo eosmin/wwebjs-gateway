@@ -1,3 +1,4 @@
+import { base64Padding } from '../common/lib/base64.js'
 import { REDACTED } from '../infra/logger/redaction.js'
 import { CREDENTIAL_EVENTS, type EventEnvelope, type WaEventName } from '../types/events.js'
 
@@ -78,8 +79,7 @@ function withoutKey(source: Dict, key: string): Dict {
 
 // Bytes a base64 text decodes to, without decoding it
 export function base64Bytes(text: string): number {
-  const padding = text.endsWith('==') ? 2 : text.endsWith('=') ? 1 : 0
-  return Math.floor((text.length * 3) / 4) - padding
+  return Math.floor((text.length * 3) / 4) - base64Padding(text)
 }
 
 function shapeMedia(message: Dict, options: PayloadOptions): Dict {

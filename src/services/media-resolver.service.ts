@@ -7,6 +7,7 @@ import {
   UnprocessableError,
   ValidationError
 } from '../common/errors.js'
+import { base64Padding, isBase64 } from '../common/lib/base64.js'
 import { MEDIA_TURN_WAIT_MS } from '../common/lib/call-limits.js'
 import { resolveMimetype } from '../common/lib/mime.js'
 import { downloadPublicFile } from '../common/lib/public-download.js'
@@ -17,12 +18,9 @@ import type { MediaSource } from '../types/messages.dto.js'
 import { SessionManager } from '../whatsapp/session-manager.service.js'
 import type { OutboundMedia } from '../whatsapp/whatsapp-client.port.js'
 
-const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/
 // A base64 text carries 3 bytes in every 4 characters, less what the `=` padding takes
-const decodedSize = (base64: string): number => {
-  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0
-  return Math.floor((base64.length * 3) / 4) - padding
-}
+const decodedSize = (base64: string): number =>
+  Math.floor((base64.length * 3) / 4) - base64Padding(base64)
 
 // Gets the bytes of the media of a send from wherever the request says they are
 @Injectable()
@@ -63,7 +61,7 @@ export class MediaResolverService {
 
   private inline(source: Extract<MediaSource, { base64: string }>): OutboundMedia {
     this.assertWithinCap(source.base64)
-    if (source.base64.length % 4 !== 0 || !BASE64_PATTERN.test(source.base64)) {
+    if (source.base64.length % 4 !== 0 || !isBase64(source.base64)) {
       throw new ValidationError('VALIDATION_ERROR', 'source.base64 is not valid base64', {
         field: 'source.base64'
       })
