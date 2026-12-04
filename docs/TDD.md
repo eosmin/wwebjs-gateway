@@ -1556,7 +1556,7 @@ For every event from a client, in order:
 4. **Stamp**: assign `id` and `seq` (Redis INCR) at publish time — so `seq` order equals the corrected order. Update `emittedAt` for the stored rows.
 5. **Publish** to the in-process `EventBus` → `SocketGateway` and `WebhookDispatcher`.
 
-**Crash safety:** held messages exist in `messages` with `emittedAt IS NULL`. On boot (after the session is `ready`) the pipeline re-feeds rows with `emittedAt IS NULL AND direction='in'` through the order buffer, so a crash mid-hold neither loses nor reorders messages.
+**Crash safety:** held messages exist in `messages` with `emittedAt IS NULL`. On boot (after the session is `ready`) the pipeline re-feeds rows with `emittedAt IS NULL AND direction='in'` through the order buffer, so a crash mid-hold neither loses nor reorders messages. The rows are read a page at a time, and a chat's new messages wait behind its unread ones (ADR 0029).
 
 **Catch-up reconciliation (`reconciler.service.ts`)**: on every `ready` (first start, reconnect, process restart) and if `RECONCILE_ON_READY=true`: for up to `RECONCILE_MAX_CHATS` (50) chats with `unreadCount > 0` or `timestamp > lastEventAt`, `fetchMessages({limit: RECONCILE_FETCH_LIMIT})` (50), keep INCOMING messages with `sentAt > now − RECONCILE_LOOKBACK_HOURS` (48) that are absent from `messages`, and push them through the pipeline (they go through the order buffer; batch `reason: 'reconcile'`). This closes gaps from downtime or missed events.
 
@@ -1567,9 +1567,9 @@ Pipeline errors are caught per event, counted in metrics, and never stop the str
 ### 6.5 SessionManager & Watchdog
 **SessionManager**
 - `Map<sessionId, { client, status, qr?, startedAt, reconnectAttempts }>`; DB is the source of truth for existence/config.
-- `create(id, opts)` → row `created`; 409 if exists or if `MAX_SESSIONS` running. What an earlier session with the id may have left in Redis is discarded first (503 while it cannot; ADR 0029).
+- `create(id, opts)` → row `created`; 409 if exists or if `MAX_SESSIONS` running. What an earlier session with the id may have left in Redis is discarded first (503 while it cannot; ADR 0030).
 - `start(id, { pairingPhoneNumber? })` → `starting`; factory builds the client; events drive status per §5.2 and persist to DB; every transition publishes `session_status`. QR cached in memory (cleared on `authenticated`/`ready`). On `ready`: store `phone_number`, `push_name`, `last_connected_at`, reset `reconnectAttempts`, re-apply per-session settings, trigger reconciliation (§6.4).
-- `stop(id)` → `destroy()`, `stopped`, `auto_start=false`. `restart` = stop+start preserving `auto_start`. `logout` → `client.logout()`, status `created`, `auto_start=false`. `remove` → logout best-effort + delete row; what Redis holds for it is discarded after, retried if it fails (ADR 0029). `resetState(id)` → `Client.resetState()`.
+- `stop(id)` → `destroy()`, `stopped`, `auto_start=false`. `restart` = stop+start preserving `auto_start`. `logout` → `client.logout()`, status `created`, `auto_start=false`. `remove` → logout best-effort + delete row; what Redis holds for it is discarded after, retried if it fails (ADR 0030). `resetState(id)` → `Client.resetState()`.
 - **Reconnect**: on `disconnected` (reason ≠ `LOGOUT`) or `session_error` or watchdog trigger: destroy client (swallow errors, kill orphan Chromium via the adapter), set `disconnected`, retry `start` with exponential backoff + jitter (5 s → 5 min cap) up to `SESSION_RECONNECT_MAX_ATTEMPTS` (0 = unlimited; resets on `ready`; finite & exhausted → `failed`). Reason `LOGOUT` → `created`, no retry (needs new QR). `auth_failure` → `failed`, no retry. `change_state` `CONFLICT` → honor `TAKEOVER_ON_CONFLICT`.
 - **Restore on boot** (`OnApplicationBootstrap`, non-blocking): every row with `auto_start=true` and a previous successful link starts sequentially with `SESSION_START_STAGGER_MS`.
 - **Shutdown**: destroy every client without logout.

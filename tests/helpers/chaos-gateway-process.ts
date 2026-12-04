@@ -70,7 +70,8 @@ async function main(): Promise<void> {
           ])
           client?.script('fetchMessages', () => command.messages as never)
         } else if (command.cmd === 'unemitted') {
-          value = (await messages.listUnemitted(command.sessionId)).map(row => row.id)
+          const held = await messages.listUnemitted({ sessionId: command.sessionId, limit: 1000 })
+          value = held.map(row => row.id)
         } else if (command.cmd === 'hold-sends') {
           const client = factory.clientFor(command.sessionId)
           client?.script('sendMessage', (chatId, content) => {

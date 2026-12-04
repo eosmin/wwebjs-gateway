@@ -1091,7 +1091,7 @@ describe('repositories (integration)', () => {
       expect(await messages.markEmitted(sessionId, ['done'], at)).toBe(1)
       expect(await messages.markEmitted(sessionId, ['done'], new Date())).toBe(0)
 
-      const held = await messages.listUnemitted(sessionId)
+      const held = await messages.listUnemitted({ sessionId, limit: 10 })
 
       expect(held.map(m => m.id)).toEqual(['early', 'late'])
       expect((await messages.findById(sessionId, 'done'))?.emittedAt).toEqual(at)
@@ -1126,9 +1126,49 @@ describe('repositories (integration)', () => {
       await messages.upsert(message(sessionId, 'a'))
       await messages.upsert(message(sessionId, 'b', { chatId: 'other@c.us' }))
 
-      const held = await messages.listUnemitted(sessionId, 'other@c.us')
+      const held = await messages.listUnemitted({ sessionId, chatId: 'other@c.us', limit: 10 })
 
       expect(held.map(m => m.id)).toEqual(['b'])
+    })
+
+    it('reads the unpublished messages a page at a time, ties by arrival and then id', async () => {
+      const sessionId = await newSession('msg-unemitted-page')
+      const sentAt = new Date('2026-06-01T10:00:00Z')
+      const receivedAt = new Date('2026-06-01T10:00:05Z')
+      for (const id of ['c', 'a', 'b']) {
+        await messages.upsert(message(sessionId, id, { sentAt, receivedAt }))
+      }
+      await messages.upsert(
+        message(sessionId, 'first', { sentAt, receivedAt: new Date('2026-06-01T10:00:01Z') })
+      )
+
+      const page = await messages.listUnemitted({ sessionId, limit: 2 })
+      await messages.markEmitted(
+        sessionId,
+        page.map(m => m.id),
+        new Date()
+      )
+      const next = await messages.listUnemitted({ sessionId, limit: 2 })
+
+      expect(page.map(m => m.id)).toEqual(['first', 'a'])
+      expect(next.map(m => m.id)).toEqual(['b', 'c'])
+    })
+
+    it('lists the chats with unpublished incoming messages, the longest waiting first', async () => {
+      const sessionId = await newSession('msg-unemitted-chats')
+      const at = (second: number): Date => new Date(Date.UTC(2026, 5, 1, 10, 0, second))
+      const add = (id: string, chatId: string, second: number): Promise<unknown> =>
+        messages.upsert(message(sessionId, id, { chatId, sentAt: at(second) }))
+      await add('a', 'late@c.us', 8)
+      await add('b', 'early@c.us', 9)
+      await add('c', 'early@c.us', 1)
+      await add('d', 'done@c.us', 0)
+      await messages.markEmitted(sessionId, ['d'], new Date())
+      await messages.upsert(
+        message(sessionId, 'mine', { chatId: 'mine@c.us', direction: 'out', fromMe: true })
+      )
+
+      expect(await messages.listUnemittedChats(sessionId)).toEqual(['early@c.us', 'late@c.us'])
     })
 
     it('lists a chat newest first, with a cursor and a limit', async () => {
