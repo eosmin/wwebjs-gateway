@@ -762,6 +762,15 @@
           },
           "503": {
             "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1445,6 +1454,15 @@
           },
           "503": {
             "description": "**DATABASE_UNAVAILABLE**: Postgres cannot be reached or dropped the connection, so the request could not be served. Wait the seconds in the Retry-After header and repeat it; the gateway reconnects by itself. A write whose connection dropped mid-statement may have taken effect, so repeat it with an Idempotency-Key where the route takes one (or check the result first).",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1698,6 +1716,15 @@
           },
           "503": {
             "description": "**DATABASE_UNAVAILABLE**: Postgres cannot be reached or dropped the connection, so the request could not be served. Wait the seconds in the Retry-After header and repeat it; the gateway reconnects by itself. A write whose connection dropped mid-statement may have taken effect, so repeat it with an Idempotency-Key where the route takes one (or check the result first).",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
