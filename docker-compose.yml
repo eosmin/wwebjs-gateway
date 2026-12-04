@@ -5,7 +5,7 @@
 # `API_PORT=3001 POSTGRES_PORT=5433 REDIS_PORT=6380 docker compose up`.
 services:
   postgres:
-    image: postgres:18.6-alpine
+    image: postgres:18.6-alpine@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
     environment:
       POSTGRES_USER: gateway
       POSTGRES_PASSWORD: gateway
@@ -22,7 +22,7 @@ services:
       retries: 10
 
   redis:
-    image: redis:8.10.1-alpine
+    image: redis:8.10.1-alpine@sha256:ef216d85ec44f4fdf7c0e6df2d1757a4734ed32fbb278cabd3181b5a27353b79
     # AOF on: the queues must survive a restart. noeviction: BullMQ keeps its queues here, and an
     # eviction policy would delete jobs and locks without a word (set --maxmemory for your host)
     command: ['redis-server', '--appendonly', 'yes', '--maxmemory-policy', 'noeviction']

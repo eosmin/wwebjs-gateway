@@ -133,7 +133,7 @@ On `SIGTERM`, `SIGINT`, `SIGHUP`, `SIGQUIT` or `SIGUSR2` the gateway turns `/rea
 takes no new work: every request but `/health`, `/ready` and `/metrics`, and every socket command, is
 answered `503 SHUTTING_DOWN` ([errors](errors.md)), while the connections stay open. Then it runs three
 phases, each with a cap, so the later ones always start
-([ADR 0028](adr/0028-cap-the-shutdown-phases-and-park-late-events.md)):
+([ADR 0029](adr/0029-cap-the-shutdown-phases-and-park-late-events.md)):
 
 | Phase       | Cap  | What runs                                                                                                                                                    |
 | ----------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |

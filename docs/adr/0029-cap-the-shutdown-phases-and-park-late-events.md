@@ -1,4 +1,4 @@
-# ADR 0028: cap the shutdown phases and park the events of the messages kept back
+# ADR 0029: cap the shutdown phases and park the events of the messages kept back
 
 Status: Accepted (2026-12-04)
 
