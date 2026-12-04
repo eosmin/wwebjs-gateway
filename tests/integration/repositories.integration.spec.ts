@@ -535,7 +535,8 @@ describe('repositories (integration)', () => {
         { status: 'pending', statusCode: 503, error: 'down' },
         new Date()
       )
-      expect(retry).toMatchObject({
+      expect(retry).toBe(true)
+      expect(await deliveries.findById(created.id)).toMatchObject({
         status: 'pending',
         attempts: 1,
         lastStatusCode: 503,
@@ -548,14 +549,15 @@ describe('repositories (integration)', () => {
         { status: 'success', statusCode: 200 },
         at(5)
       )
-      expect(done).toMatchObject({
+      expect(done).toBe(true)
+      expect(await deliveries.findById(created.id)).toMatchObject({
         status: 'success',
         attempts: 2,
         lastStatusCode: 200,
         lastError: null,
         deliveredAt: at(5)
       })
-      expect(await deliveries.recordAttempt(MISSING_UUID, { status: 'failed' }, at(5))).toBeNull()
+      expect(await deliveries.recordAttempt(MISSING_UUID, { status: 'failed' }, at(5))).toBe(false)
     })
 
     it('counts attempts that are recorded at the same time', async () => {
@@ -576,6 +578,24 @@ describe('repositories (integration)', () => {
       expect((await deliveries.findById(created.id))?.attempts).toBe(2)
     })
 
+    it('counts once a failed attempt written twice with the attempts the row had', async () => {
+      const webhookId = await newWebhook(null)
+      const created = await deliveries.create({
+        webhookId,
+        sessionId: 's',
+        event: 'message',
+        seq: 1n,
+        payload
+      })
+      const attempt = { status: 'pending', statusCode: 503, error: 'down' } as const
+
+      await deliveries.recordAttempt(created.id, attempt, at(1), 0)
+      const again = await deliveries.recordAttempt(created.id, attempt, at(2), 0)
+
+      expect(again).toBe(false)
+      expect((await deliveries.findById(created.id))?.attempts).toBe(1)
+    })
+
     it('does not let a late result undo a delivery', async () => {
       const webhookId = await newWebhook(null)
       const created = await deliveries.create({
@@ -593,7 +613,7 @@ describe('repositories (integration)', () => {
         at(2)
       )
 
-      expect(late).toBeNull()
+      expect(late).toBe(false)
       expect(await deliveries.findById(created.id)).toMatchObject({
         status: 'success',
         attempts: 1,
