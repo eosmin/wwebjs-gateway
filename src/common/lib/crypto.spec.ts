@@ -6,6 +6,7 @@ import {
   safeEqual,
   sha256Hex,
   signWebhook,
+  signWebhookV2,
   stableUuid
 } from './crypto.js'
 
@@ -40,6 +41,35 @@ describe('safeEqual', () => {
     expect(safeEqual('secret', 'secret')).toBe(true)
     expect(safeEqual('secret', 'secreT')).toBe(false)
     expect(safeEqual('short', 'a much longer string')).toBe(false)
+  })
+})
+
+describe('signWebhookV2', () => {
+  const headers = { timestamp: '1767225600', deliveryId: 'd_1', event: 'message', seq: '7' }
+  const body = '{"id":"evt_1","seq":7}'
+
+  it('refuses an empty secret', () => {
+    expect(() => signWebhookV2('', headers, body)).toThrow(RangeError)
+  })
+
+  // Computed outside the code under test:
+  // printf 'v2\n1767225600\nd_1\nmessage\n7\n{"id":"evt_1","seq":7}' | openssl dgst -sha256 -hmac whsec_vector
+  it('matches the vector of the documentation, which the receivers verify against', () => {
+    expect(signWebhookV2('whsec_vector', headers, body)).toBe(
+      'sha256=dae489953a22166efc78e5b8977f2a94b2c498827e373f2d45d486ef6e00eeed'
+    )
+  })
+
+  it.each(['timestamp', 'deliveryId', 'event', 'seq'] as const)('covers the %s', name => {
+    expect(signWebhookV2('key', { ...headers, [name]: 'other' }, body)).not.toBe(
+      signWebhookV2('key', headers, body)
+    )
+  })
+
+  it('does not take a value moved from one header to the next', () => {
+    expect(
+      signWebhookV2('key', { ...headers, deliveryId: 'd_1.message', event: '' }, body)
+    ).not.toBe(signWebhookV2('key', { ...headers, deliveryId: 'd_1', event: 'message' }, body))
   })
 })
 

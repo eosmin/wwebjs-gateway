@@ -174,6 +174,7 @@ internal link is broken or when a guide is missing from this list.
 - [ADR 0028](docs/adr/0028-the-container-is-the-boundary-of-the-browser.md): the container is the boundary of the browser, which runs without its sandbox.
 - [ADR 0029](docs/adr/0029-recover-unpublished-messages-a-page-at-a-time.md): the unpublished messages are recovered a page at a time, and a chat's new messages wait behind them.
 - [ADR 0030](docs/adr/0030-a-failed-write-of-a-session-is-not-forgotten.md): what a failed write of a session leaves undone is retried, and a new session never inherits it
+- [ADR 0031](docs/adr/0031-sign-the-delivery-headers-with-a-second-signature.md): the delivery headers are signed with a second signature, and the first stays.
 
 ## Repository settings
 
