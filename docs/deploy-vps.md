@@ -170,7 +170,7 @@ the gateway**: publish it to the proxy's network or restrict it with a firewall,
 - `GET /health` is liveness: `200` while the process runs, also during shutdown, and it does not look at
   Postgres or Redis. `GET /ready` is readiness: `503` when Postgres, Redis or the folder of the saved
   logins fail, or while the gateway shuts down ([system](system.md)).
-- On `SIGTERM` the gateway shuts down in order and ends within **30 seconds** at most (a fixed limit of the code, not a variable);
+- On `SIGTERM` the gateway refuses new requests (`503 SHUTTING_DOWN`), shuts down in order and ends within **30 seconds** at most (a fixed limit of the code, not a variable);
   the supervisor's grace period has to be **longer than that**, or the container is killed in the middle
   of the shutdown ([sessions](sessions.md), [send-queue](send-queue.md)). Docker's default of **10
   seconds kills a gateway that is closing its sessions**; the compose files give 40. A restart restores the sessions

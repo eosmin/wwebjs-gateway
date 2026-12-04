@@ -151,6 +151,17 @@ describe('OperationDispatcherService', () => {
     dispatcher = await build(FakeController)
   })
 
+  it('runs no command once the gateway is stopping', async () => {
+    dispatcher.refuseCommands()
+
+    const error = await failure(
+      dispatcher.dispatch(adminPrincipal(null), { op: 'fake.reset', params: {} })
+    )
+
+    expect(error.code).toBe('SHUTTING_DOWN')
+    expect(calls).toEqual([])
+  })
+
   it('lists the socket commands of the registry', () => {
     expect(dispatcher.commands()).toEqual(
       expect.arrayContaining([

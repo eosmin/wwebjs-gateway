@@ -250,6 +250,12 @@ export function buildClientOptions(
     puppeteer: {
       headless: true,
       args,
+      // The graceful shutdown owns the stop signals. By default puppeteer closes the browser on
+      // SIGTERM and SIGHUP, under the sends in flight, and ends the process on SIGINT. It still kills
+      // the browser when the process exits.
+      handleSIGINT: false,
+      handleSIGTERM: false,
+      handleSIGHUP: false,
       ...(config.PUPPETEER_EXECUTABLE_PATH
         ? { executablePath: config.PUPPETEER_EXECUTABLE_PATH }
         : {})

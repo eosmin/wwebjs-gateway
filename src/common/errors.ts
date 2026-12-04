@@ -23,6 +23,7 @@ export const ErrorCode = {
   QUEUE_UNAVAILABLE: 'QUEUE_UNAVAILABLE',
   PREPARATION_TIMEOUT: 'PREPARATION_TIMEOUT',
   DATABASE_UNAVAILABLE: 'DATABASE_UNAVAILABLE',
+  SHUTTING_DOWN: 'SHUTTING_DOWN',
   PAYLOAD_TOO_LARGE: 'PAYLOAD_TOO_LARGE',
   MEDIA_FETCH_FAILED: 'MEDIA_FETCH_FAILED',
   NUMBER_NOT_ON_WHATSAPP: 'NUMBER_NOT_ON_WHATSAPP',
@@ -136,6 +137,11 @@ export const ERROR_DEFINITIONS = {
     status: HttpStatus.SERVICE_UNAVAILABLE,
     meaning:
       'Postgres cannot be reached or dropped the connection, so the request could not be served. Wait the seconds in the Retry-After header and repeat it; the gateway reconnects by itself. A write whose connection dropped mid-statement may have taken effect, so repeat it with an Idempotency-Key where the route takes one (or check the result first).'
+  },
+  SHUTTING_DOWN: {
+    status: HttpStatus.SERVICE_UNAVAILABLE,
+    meaning:
+      'The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.'
   },
   PAYLOAD_TOO_LARGE: {
     status: HttpStatus.PAYLOAD_TOO_LARGE,

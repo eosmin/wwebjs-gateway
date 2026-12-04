@@ -32,7 +32,12 @@ import type { SessionStatus } from '../types/dto.js'
 
 import type { EventPipelineService } from './event-pipeline.service.js'
 import { wasQuarantinedWithin } from './saved-login.js'
-import { SessionManager, type RunRef } from './session-manager.service.js'
+import {
+  SHUTDOWN_SAVE_MS,
+  SHUTDOWN_SESSIONS_MS,
+  SessionManager,
+  type RunRef
+} from './session-manager.service.js'
 import { WaAuthStalledError, WaOperationError, WaProfileLockedError } from './wa-errors.js'
 
 const NOW = new Date('2026-10-28T12:00:00.000Z')
@@ -146,7 +151,9 @@ function build(
     })
   }
   const redis = {
-    scan: jest.fn(() => Promise.resolve(['0', [`dedupe:${ID}:message:a`]])),
+    scan: jest.fn((_cursor: string, _match: string, pattern: string) =>
+      Promise.resolve(['0', pattern === `dedupe:${ID}:*` ? [`dedupe:${ID}:message:a`] : []])
+    ),
     del: jest.fn(() => Promise.resolve(2))
   }
   const metrics = new MetricsService()
@@ -1239,6 +1246,18 @@ describe('SessionManager commands', () => {
     await expect(built.manager.remove(ID)).rejects.toBeInstanceOf(NotFoundError)
   })
 
+  it('deletes the parked events of the session, which carry message content', async () => {
+    const built = build()
+    built.sessions.seed({ id: ID })
+    built.redis.scan.mockImplementation((_cursor: string, _match: string, pattern: string) =>
+      Promise.resolve(['0', pattern === `parked:${ID}:*` ? [`parked:${ID}:a`] : []])
+    )
+
+    await built.manager.remove(ID)
+
+    expect(built.redis.del).toHaveBeenCalledWith(`seq:${ID}`, `events:${ID}`, `parked:${ID}:a`)
+  })
+
   it('scans every page of the dedupe keys', async () => {
     const built = build()
     built.sessions.seed({ id: ID })
@@ -1246,7 +1265,8 @@ describe('SessionManager commands', () => {
       .mockResolvedValueOnce(['7', ['dedupe:support-line:a']])
       .mockResolvedValueOnce(['0', ['dedupe:support-line:b']])
     await built.manager.remove(ID)
-    expect(built.redis.scan).toHaveBeenCalledTimes(2)
+    // Two pages of dedupe keys and one of parked events
+    expect(built.redis.scan).toHaveBeenCalledTimes(3)
     expect(built.redis.del).toHaveBeenCalledWith(
       `seq:${ID}`,
       `events:${ID}`,
@@ -1405,6 +1425,40 @@ describe('SessionManager boot and shutdown', () => {
     await expect(built.manager.whenLoaded()).rejects.toThrow('db down')
     await expect(built.manager.whenLoaded()).resolves.toBeUndefined()
     expect(built.manager.status('a')).toBeDefined()
+  })
+
+  it('does not let a browser that will not close hold up the end of the shutdown', async () => {
+    const built = build()
+    built.sessions.seed({ id: ID })
+    const client = await startSession(built)
+    await makeReady(built, client)
+    client.script('destroy', () => new Promise<void>(() => undefined))
+    let ended = false
+
+    const shutdown = built.manager.beforeApplicationShutdown().then(() => (ended = true))
+    await jest.advanceTimersByTimeAsync(SHUTDOWN_SESSIONS_MS)
+
+    expect(ended).toBe(true)
+    expect(built.pipeline.closeAll).toHaveBeenCalled()
+    await shutdown
+  })
+
+  it('saves the bounds when a row that is behind waits for a teardown that hangs', async () => {
+    const built = build()
+    built.sessions.seed({ id: ID })
+    const client = await startSession(built)
+    // The write of the ready row fails and waits for its retry
+    built.sessions.update.mockRejectedValueOnce(new Error('db down'))
+    await makeReady(built, client)
+    client.script('destroy', () => new Promise<void>(() => undefined))
+    let ended = false
+
+    const shutdown = built.manager.beforeApplicationShutdown().then(() => (ended = true))
+    await jest.advanceTimersByTimeAsync(SHUTDOWN_SESSIONS_MS + SHUTDOWN_SAVE_MS)
+
+    expect(ended).toBe(true)
+    expect(built.pipeline.closeAll).toHaveBeenCalled()
+    await shutdown
   })
 
   it('destroys every client at shutdown without logging out and stops the restore', async () => {
