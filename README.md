@@ -162,6 +162,7 @@ internal link is broken or when a guide is missing from this list.
 - [ADR 0020](docs/adr/0020-credentials-need-manage-and-are-never-replayed.md): the QR and pairing code need `manage`, and a redacted credential is never replayed.
 - [ADR 0021](docs/adr/0021-private-webhook-targets-need-an-allowlist.md): private webhook targets are refused, and production reaches them only through an allowlist.
 - [ADR 0022](docs/adr/0022-watchdog-debounces-blocking-states.md): the watchdog needs two reads before it fails a session.
+- [ADR 0023](docs/adr/0023-hold-events-whose-webhooks-cannot-be-read.md): an event whose webhooks cannot be read is held in Redis.
 
 ## Repository settings
 
