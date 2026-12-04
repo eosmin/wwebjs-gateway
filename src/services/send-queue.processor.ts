@@ -44,6 +44,9 @@ export interface SendJobHooks {
   recordBudgetSpent: (at: number) => Promise<void>
   markDispatched: () => Promise<void>
   clearDispatched: () => Promise<void>
+  // Moves a job that waits for its own chat to the delayed set. It leaves by throwing; resolving
+  // means it could not be moved, and the job waits where it is
+  leaveLane: (delayMs: number, waitedMs: number) => Promise<void>
 }
 
 // The worker was asked to stop while the job waited: the job goes back to the queue with the time
@@ -58,8 +61,8 @@ export class SendJobYield extends Error {
 // The send policy holds a cold send for rules that only apply to cold sends (quiet hours, the gap
 // between two cold sends): the wait can be hours and says nothing about the other chats of the
 // session. The job leaves the lane for the delayed set instead of holding it, and the worker takes
-// the next job. The rules every send shares (the budgets of the session, a chat's own interval) keep
-// the job in the lane, where the order of the session is what the wait protects.
+// the next job. A long wait for the pacing of a chat leaves it too (`leaveLane`); the budgets of the
+// session, which every send shares, and the short waits of a chat keep the job in the lane.
 export class SendJobDelayed extends Error {
   constructor(
     readonly delayMs: number,
@@ -74,6 +77,16 @@ const COLD_ONLY_RULES: ReadonlySet<PolicyRule> = new Set([
   PolicyRule.QUIET_HOURS,
   PolicyRule.COLD_SEND_GAP
 ])
+const CHAT_RULES: ReadonlySet<PolicyRule> = new Set([
+  PolicyRule.PER_CHAT_INTERVAL,
+  PolicyRule.PER_CHAT_PER_MINUTE
+])
+// A wait of one chat up to this long is cheaper in the lane: a job that leaves it comes back behind
+// everything that is waiting, so an ordinary pause between two replies would grow with the backlog
+const CHAT_WAIT_IN_LANE_MS = 5000
+
+const isLongChatWait = (rule: PolicyRule, delayMs: number): boolean =>
+  CHAT_RULES.has(rule) && delayMs > CHAT_WAIT_IN_LANE_MS
 
 const bodyOf = (data: SendJobData): string | undefined => {
   if (data.content.type === 'text') return data.content.body
@@ -149,7 +162,7 @@ export class SendJobProcessor {
     for (;;) {
       const client = await this.awaitReady(pause)
       if ('outcome' in client) return client
-      const rejected = await this.awaitPolicy(data, spentAt, waited, pause, async at => {
+      const rejected = await this.awaitPolicy(data, spentAt, waited, pause, hooks, async at => {
         spentAt = at
         await this.rememberSpent(hooks, at)
       })
@@ -229,13 +242,14 @@ export class SendJobProcessor {
     return Date.now() - since >= this.deps.config.SEND_MAX_WAIT_MS
   }
 
-  // A delay is waited out here and not by moving the job to the delayed set: a delayed job loses its
-  // place, and the messages of a conversation must leave in the order they were accepted
+  // A delay is waited out here unless it leaves the lane (see `leavesTheLane`): a delayed job loses
+  // its place in the session, though never in its conversation
   private async awaitPolicy(
     data: SendJobData,
     spentAt: number | undefined,
     waited: () => number,
     pause: (ms: number) => Promise<void>,
+    hooks: SendJobHooks,
     onSpent: (at: number) => Promise<void>
   ): Promise<SendJobResult | undefined> {
     for (;;) {
@@ -261,7 +275,12 @@ export class SendJobProcessor {
         })
       }
       if (COLD_ONLY_RULES.has(decision.rule)) {
-        throw new SendJobDelayed(decision.delayMs, waited() + decision.delayMs)
+        // SEND_POLICY_MAX_WAIT_MS does not count quiet hours, now or in what follows them
+        const counted = decision.rule === PolicyRule.QUIET_HOURS ? 0 : decision.delayMs
+        throw new SendJobDelayed(decision.delayMs, waited() + counted)
+      }
+      if (isLongChatWait(decision.rule, decision.delayMs)) {
+        await hooks.leaveLane(decision.delayMs, waited() + decision.delayMs)
       }
       await pause(decision.delayMs)
     }
