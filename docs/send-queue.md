@@ -73,7 +73,7 @@ A replay of an `Idempotency-Key` never reaches the queue, so it is not counted a
 
 ## What Redis holds
 
-A job keeps the chat id (a phone number), the message text, caption and options, and, once finished, the returned message, for 1 h (completed) or 24 h (failed). Whoever can read that Redis, or sees Bull Board, sees them. A deleted session loses its whole queue.
+A job keeps the chat id (a phone number), the message text, caption and options, and, once finished, the returned message, for 1 h (completed) or 24 h (failed). Whoever can read that Redis, or sees Bull Board, sees them. A deleted session loses its whole queue; if Redis does not take the discard it is retried, and a session with the same id is not created until it has happened. A gateway that restarts before that leaves the jobs in Redis until such a session is created.
 
 ## Metrics
 

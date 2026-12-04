@@ -759,13 +759,23 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**QUEUE_UNAVAILABLE**: Redis, which holds the queues, cannot be reached, does not answer or has no memory left. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
           "Sessions"
         ],
         "summary": "Create a session",
-        "description": "Registers the session as `created`; nothing runs until it is started. Fails when the id exists or MAX_SESSIONS sessions are running.",
+        "description": "Registers the session as `created`; nothing runs until it is started. Fails when the id exists or MAX_SESSIONS sessions are running. What a deleted session with the same id may have left in Redis is discarded first; while that cannot be done the session is not created (QUEUE_UNAVAILABLE). The prefix `probe-` is reserved.",
         "x-scope": "admin",
         "x-wwebjs": [],
         "x-gateway": true
@@ -1195,7 +1205,7 @@
           "Sessions"
         ],
         "summary": "Delete a session",
-        "description": "Logs the account out when it is running, then deletes the session with its API keys, webhooks, inbound hooks and stored messages. That cannot be undone. A saved login that the logout did not remove is not left where a session created again with the same id would find it: it is moved to the quarantine folder, and deleted for good after SESSION_AUTH_QUARANTINE_TTL_DAYS. If it cannot be moved the session is not deleted (INTERNAL).",
+        "description": "Logs the account out when it is running, then deletes the session with its API keys, webhooks, inbound hooks and stored messages. That cannot be undone. A saved login that the logout did not remove is not left where a session created again with the same id would find it: it is moved to the quarantine folder, and deleted for good after SESSION_AUTH_QUARANTINE_TTL_DAYS. If it cannot be moved the session is not deleted (INTERNAL). Once the session is deleted the call succeeds even when Redis does not answer: its queued messages and counters are discarded as soon as it does; a gateway that restarts before that keeps them until a session with the id is created.",
         "x-scope": "manage",
         "x-wwebjs": [
           "Client.logout",
@@ -1432,13 +1442,23 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**DATABASE_UNAVAILABLE**: Postgres cannot be reached or dropped the connection, so the request could not be served. Wait the seconds in the Retry-After header and repeat it; the gateway reconnects by itself. A write whose connection dropped mid-statement may have taken effect, so repeat it with an Idempotency-Key where the route takes one (or check the result first).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
           "Sessions"
         ],
         "summary": "Stop a session",
-        "description": "Closes the browser without logging out, so the next start needs no QR code. The session stops starting at boot until it is started again.",
+        "description": "Closes the browser without logging out, so the next start needs no QR code. The session stops starting at boot until it is started again. DATABASE_UNAVAILABLE: the browser is closed but that could not be saved; the gateway keeps trying, repeat the call to confirm.",
         "x-scope": "manage",
         "x-wwebjs": [
           "Client.destroy"
@@ -1675,13 +1695,23 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "**DATABASE_UNAVAILABLE**: Postgres cannot be reached or dropped the connection, so the request could not be served. Wait the seconds in the Retry-After header and repeat it; the gateway reconnects by itself. A write whose connection dropped mid-statement may have taken effect, so repeat it with an Idempotency-Key where the route takes one (or check the result first).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         },
         "tags": [
           "Sessions"
         ],
         "summary": "Log a session out",
-        "description": "Unlinks the account from this device. The session goes back to `created` and needs a new QR code to be started.",
+        "description": "Unlinks the account from this device. The session goes back to `created` and needs a new QR code to be started. DATABASE_UNAVAILABLE: the account is unlinked but that could not be saved; the gateway keeps trying, repeat the call to confirm.",
         "x-scope": "manage",
         "x-wwebjs": [
           "Client.logout"
@@ -25646,7 +25676,7 @@
           "id": {
             "type": "string",
             "pattern": "^[-_\\w]{1,64}$",
-            "description": "Id of the session: letters, digits, \"-\" and \"_\", up to 64 characters"
+            "description": "Id of the session: letters, digits, \"-\" and \"_\", up to 64 characters; it cannot start with \"probe-\""
           },
           "name": {
             "description": "Label of the session",

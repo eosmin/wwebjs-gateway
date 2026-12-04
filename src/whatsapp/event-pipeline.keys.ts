@@ -2,6 +2,9 @@ import { createHash } from 'node:crypto'
 
 import type { ClientEvent } from './whatsapp-client.port.js'
 
+// The replay stream of a session in Redis (TDD §6.12)
+export const streamKey = (sessionId: string): string => `events:${sessionId}`
+
 // The events that carry a message id are deduplicated; wwebjs can emit them again after a reconnect.
 // `message_ack` counts a new ack as a new event, and `message_edit` a new text. The rest pass.
 // Returns what follows `<event>:` in the Redis key, or undefined when the event is not deduplicated.
