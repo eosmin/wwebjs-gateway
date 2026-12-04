@@ -70,3 +70,23 @@ describe('ipInList', () => {
     expect(ipInList(buildCidrList(['nope', '10.0.0.0/99']), '10.0.0.1')).toBe(false)
   })
 })
+
+describe('ipInList across the two families', () => {
+  it.each(['::/0', '::/1', '::/80'])('%s lets no IPv4 address in, mapped or not', entry => {
+    const list = buildCidrList([entry])
+
+    expect(ipInList(list, '10.0.0.1')).toBe(false)
+    expect(ipInList(list, '::ffff:10.0.0.1')).toBe(false)
+    expect(ipInList(list, '::1')).toBe(true)
+  })
+
+  it('reads an entry written inside the mapped block as the IPv4 range it names', () => {
+    const list = buildCidrList(['::ffff:10.0.0.0/104', '::ffff:203.0.113.7'])
+
+    expect(ipInList(list, '10.1.2.3')).toBe(true)
+    expect(ipInList(list, '::ffff:10.1.2.3')).toBe(true)
+    expect(ipInList(list, '203.0.113.7')).toBe(true)
+    expect(ipInList(list, '11.0.0.1')).toBe(false)
+    expect(ipInList(list, '2001:db8::1')).toBe(false)
+  })
+})
