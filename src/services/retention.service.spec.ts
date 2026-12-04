@@ -3,12 +3,13 @@ import { Logger } from '@nestjs/common'
 import type { AppConfig } from '../config/env.schema.js'
 import type { DeliveriesRepository } from '../database/repositories/deliveries.repository.js'
 import type { IdempotencyRepository } from '../database/repositories/idempotency.repository.js'
+import type { InboundHooksRepository } from '../database/repositories/inbound-hooks.repository.js'
 import type { MetricsService } from '../infra/metrics/metrics.service.js'
 import type { RedisService } from '../infra/redis/redis.service.js'
 
 import type { DeliveryJobState, DeliveryQueueService } from './delivery-queue.service.js'
 import type { MessageStoreService } from './message-store.service.js'
-import { RetentionService } from './retention.service.js'
+import { PURGE_JOB_NAME, RetentionService } from './retention.service.js'
 
 interface FakeQueue {
   name: string
@@ -84,6 +85,7 @@ function setup(
     succeedUnrecorded: jest.fn(() => Promise.resolve(true))
   }
   const idempotency = { deleteOlderThan: jest.fn(() => Promise.resolve(5)) }
+  const hooks = { deleteRevokedBefore: jest.fn(() => Promise.resolve(2)) }
   const messages = { purgeExpired: jest.fn(() => Promise.resolve(7)) }
   const queue = {
     jobStates: jest.fn(() => Promise.resolve(new Map(Object.entries(overrides.states ?? {})))),
@@ -98,9 +100,10 @@ function setup(
     idempotency as unknown as IdempotencyRepository,
     messages as unknown as MessageStoreService,
     queue as unknown as DeliveryQueueService,
-    { metrics: { webhookDeliveries: { inc } } } as unknown as MetricsService
+    { metrics: { webhookDeliveries: { inc } } } as unknown as MetricsService,
+    hooks as unknown as InboundHooksRepository
   )
-  return { service, deliveries, idempotency, messages, queue, client, inc }
+  return { service, deliveries, idempotency, hooks, messages, queue, client, inc }
 }
 
 describe('RetentionService.purgeExpired', () => {
@@ -112,7 +115,27 @@ describe('RetentionService.purgeExpired', () => {
     expect(deliveries.deleteOlderThan).toHaveBeenCalledWith(new Date(NOW.getTime() - 14 * DAY))
     expect(idempotency.deleteOlderThan).toHaveBeenCalledWith(new Date(NOW.getTime() - DAY))
     expect(messages.purgeExpired).toHaveBeenCalledWith(NOW)
-    expect(result).toEqual({ deliveries: 3, messages: 7, idempotencyKeys: 5 })
+    expect(result).toEqual({ deliveries: 3, messages: 7, idempotencyKeys: 5, revokedHooks: 2 })
+  })
+
+  it('deletes the inbound hooks revoked longer ago than DELIVERY_RETENTION_DAYS', async () => {
+    const { service, hooks } = setup()
+
+    await service.purgeExpired(NOW)
+
+    expect(hooks.deleteRevokedBefore).toHaveBeenCalledWith(new Date(NOW.getTime() - 14 * DAY))
+  })
+
+  it('says how many revoked hooks it deleted, with the rest of the run', async () => {
+    const { service } = setup()
+    const log = jest.spyOn(Logger.prototype, 'log').mockImplementation()
+
+    await service.process({ name: PURGE_JOB_NAME })
+
+    expect(log).toHaveBeenCalledWith(
+      'Purged 3 deliveries, 7 messages, 5 idempotency keys and 2 revoked inbound hooks'
+    )
+    log.mockRestore()
   })
 
   it('still purges the rest when one purge fails, and then reports the failure', async () => {

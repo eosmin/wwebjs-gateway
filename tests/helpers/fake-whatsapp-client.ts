@@ -1,5 +1,5 @@
 import type { MessageDto } from '../../src/types/dto.js'
-import type { DriftError } from '../../src/whatsapp/wa-call.js'
+import type { DriftError, WaCallObservation } from '../../src/whatsapp/wa-call.js'
 import {
   WaDisconnectedError,
   type WaOperationError,
@@ -9,6 +9,7 @@ import type {
   ClientEvent,
   ClientEventListener,
   ClientEventName,
+  CallListener,
   DriftListener,
   SkippedEventListener,
   OutboundContent,
@@ -19,7 +20,7 @@ import type {
 
 type PortMethod = Exclude<
   keyof WhatsAppClientPort,
-  'onEvent' | 'onSkipped' | 'onDrift' | 'lastLogoutReason'
+  'onEvent' | 'onSkipped' | 'onDrift' | 'onCall' | 'lastLogoutReason'
 >
 type Args<K extends PortMethod> = Parameters<WhatsAppClientPort[K]>
 type Result<K extends PortMethod> = Awaited<ReturnType<WhatsAppClientPort[K]>>
@@ -115,6 +116,7 @@ export class FakeWhatsAppClient implements WhatsAppClientPort {
   private readonly listeners = new Set<ClientEventListener>()
   private readonly skippedListeners = new Set<SkippedEventListener>()
   private readonly driftListeners = new Set<DriftListener>()
+  private readonly callListeners = new Set<CallListener>()
   private readonly scripts: Scripts = {}
   private readonly failures = new Map<
     PortMethod,
@@ -230,6 +232,18 @@ export class FakeWhatsAppClient implements WhatsAppClientPort {
     return () => {
       this.skippedListeners.delete(listener)
     }
+  }
+
+  onCall(listener: CallListener): () => void {
+    this.callListeners.add(listener)
+    return () => {
+      this.callListeners.delete(listener)
+    }
+  }
+
+  // A call into the library ended
+  called(call: WaCallObservation): void {
+    for (const listener of [...this.callListeners]) listener(call)
   }
 
   onDrift(listener: DriftListener): () => void {

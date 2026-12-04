@@ -130,6 +130,13 @@ export interface SubmitResult {
 // A message the API accepted is in Redis (AOF) before the call returns, so a restart loses nothing and
 // a message is never sent twice: a job that was being dispatched when the process died ends as
 // UNKNOWN_OUTCOME instead of going out again.
+// Why the room of a send could not be checked, for the counter: only a deadline of ours means a slow
+// Redis
+function whyNotChecked(error: unknown): string {
+  if (isRedisOutOfMemory(error)) return 'out_of_memory'
+  return error instanceof WhatsAppError ? 'redis_slow' : 'other'
+}
+
 @Injectable()
 export class SendQueueService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(SendQueueService.name)
@@ -251,6 +258,7 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
   // the send path can refuse before it does work that needs Redis too (resolving a number, the policy).
   assertAvailable(): void {
     if (this.redis.client.status === 'ready') return
+    this.countRefusal('redis_down')
     throw new ServiceBusyError(
       'QUEUE_UNAVAILABLE',
       this.retryAfterSeconds(this.config.SEND_ENQUEUE_TIMEOUT_MS),
@@ -321,7 +329,7 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
       return lane
     } catch (error: unknown) {
       if (error instanceof ServiceBusyError || error instanceof NotFoundError) throw error
-      throw this.unavailable(true, false)
+      throw this.unavailable(true, false, whyNotChecked(error))
     } finally {
       this.checks.delete(seen)
     }
@@ -432,7 +440,12 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     return undefined
   }
 
+  private countRefusal(reason: string): void {
+    this.metrics.metrics.sendRefused.inc({ reason })
+  }
+
   private full({ message, details }: Refusal): ServiceBusyError {
+    this.countRefusal(`${details.scope}_${details.measure}`)
     return new ServiceBusyError(
       'SEND_QUEUE_FULL',
       this.retryAfterSeconds(this.config.SEND_MIN_INTERVAL_MS + this.config.SEND_JITTER_MS),
@@ -442,7 +455,8 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     )
   }
 
-  private unavailable(nothingQueued: boolean, keyed: boolean): ServiceBusyError {
+  private unavailable(nothingQueued: boolean, keyed: boolean, reason: string): ServiceBusyError {
+    this.countRefusal(reason)
     return new ServiceBusyError(
       'QUEUE_UNAVAILABLE',
       this.retryAfterSeconds(this.config.SEND_ENQUEUE_TIMEOUT_MS),
@@ -485,12 +499,13 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
       if (isRedisOutOfMemory(error)) throw this.outOfMemory()
       if (!(error instanceof WhatsAppError)) throw error
       if (!keyed) this.abandon(lane, jobId, adding)
-      throw this.unavailable(false, keyed)
+      throw this.unavailable(false, keyed, 'unconfirmed')
     }
   }
 
   // The add was refused as a whole, so nothing was queued and the same request may be repeated
   private outOfMemory(): ServiceBusyError {
+    this.countRefusal('out_of_memory')
     return new ServiceBusyError(
       'QUEUE_UNAVAILABLE',
       this.retryAfterSeconds(this.config.SEND_ENQUEUE_TIMEOUT_MS),

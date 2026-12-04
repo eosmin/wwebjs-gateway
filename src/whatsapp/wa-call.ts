@@ -150,6 +150,14 @@ export function describeCause(error: unknown): Cause {
   return { code: 'UNKNOWN', kind, message }
 }
 
+// One call into the library, for the metrics: the operation is a name of ours, and `failure` is set
+// only when the call failed
+export interface WaCallObservation {
+  operation: string
+  seconds: number
+  failure?: CauseCode
+}
+
 // A failure the patch of whatsapp-web.js raises when WhatsApp Web changed under it (`[signature]` a
 // function it no longer exports, `[lazy-module]` a module no bundle loaded). The target is a name
 // the patch wrote, never a text of the page, and anything else is `other`, so a series stays bounded.

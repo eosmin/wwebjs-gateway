@@ -8,6 +8,7 @@ import {
   DeliveriesRepository
 } from '../database/repositories/deliveries.repository.js'
 import { IdempotencyRepository } from '../database/repositories/idempotency.repository.js'
+import { InboundHooksRepository } from '../database/repositories/inbound-hooks.repository.js'
 import { MetricsService } from '../infra/metrics/metrics.service.js'
 import { closeQueue, closeWorker } from '../infra/redis/bullmq-close.js'
 import { RedisService } from '../infra/redis/redis.service.js'
@@ -62,6 +63,7 @@ export interface PurgeResult {
   deliveries: number
   messages: number
   idempotencyKeys: number
+  revokedHooks: number
 }
 
 export interface SweepResult {
@@ -91,7 +93,8 @@ export class RetentionService implements OnModuleInit, OnModuleDestroy {
     @Inject(IdempotencyRepository) private readonly idempotency: IdempotencyRepository,
     @Inject(MessageStoreService) private readonly messages: MessageStoreService,
     @Inject(DeliveryQueueService) private readonly deliveryQueue: DeliveryQueueService,
-    @Inject(MetricsService) private readonly metrics: MetricsService
+    @Inject(MetricsService) private readonly metrics: MetricsService,
+    @Inject(InboundHooksRepository) private readonly inboundHooks: InboundHooksRepository
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -156,7 +159,7 @@ export class RetentionService implements OnModuleInit, OnModuleDestroy {
     if (job.name === PURGE_JOB_NAME) {
       const result = await this.purgeExpired()
       this.logger.log(
-        `Purged ${result.deliveries} deliveries, ${result.messages} messages and ${result.idempotencyKeys} idempotency keys`
+        `Purged ${result.deliveries} deliveries, ${result.messages} messages, ${result.idempotencyKeys} idempotency keys and ${result.revokedHooks} revoked inbound hooks`
       )
       return
     }
@@ -181,15 +184,17 @@ export class RetentionService implements OnModuleInit, OnModuleDestroy {
         return 0
       }
     }
+    // What the deliveries and the revoked inbound hooks are kept for
+    const cutoff = new Date(now.getTime() - this.config.DELIVERY_RETENTION_DAYS * MS_PER_DAY)
     const result: PurgeResult = {
-      deliveries: await attempt('deliveries', () =>
-        this.deliveries.deleteOlderThan(
-          new Date(now.getTime() - this.config.DELIVERY_RETENTION_DAYS * MS_PER_DAY)
-        )
-      ),
+      deliveries: await attempt('deliveries', () => this.deliveries.deleteOlderThan(cutoff)),
       messages: await attempt('messages', () => this.messages.purgeExpired(now)),
       idempotencyKeys: await attempt('idempotency keys', () =>
         this.idempotency.deleteOlderThan(new Date(now.getTime() - IDEMPOTENCY_KEPT_MS))
+      ),
+      // A key may create and revoke hooks without end: the limit counts the active ones only
+      revokedHooks: await attempt('revoked inbound hooks', () =>
+        this.inboundHooks.deleteRevokedBefore(cutoff)
       )
     }
     if (failures.length > 0) throw new Error(`The purge of ${failures.join(', ')} failed`)

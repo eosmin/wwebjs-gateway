@@ -279,7 +279,7 @@ describe('DeliveryProcessor', () => {
 
     it('sends a delivery of a webhook at its limit back to the queue, without an attempt and without a request', async () => {
       const { open, arrival } = hold()
-      const { processor, attempts, require, findById } = setup({ env: limited })
+      const { processor, attempts, require, findById, metrics } = setup({ env: limited })
       const first = processor.process(job())
       await arrival
       const second = job({ data: { deliveryId: 'd2', webhookId: 'w1', envelope: envelope() } })
@@ -293,6 +293,8 @@ describe('DeliveryProcessor', () => {
       expect(until - Date.now()).toBeGreaterThan(500)
       expect(until - Date.now()).toBeLessThanOrEqual(750)
       expect(token).toBe('token-2')
+      // A saturated webhook is told apart from a failing one
+      expect(await results(metrics)).toEqual({ deferred: 1 })
       expect(received).toHaveLength(1)
       // The deferred job read nothing: a stuck webhook with a backlog must not cost a read per pass
       expect(require).toHaveBeenCalledTimes(1)

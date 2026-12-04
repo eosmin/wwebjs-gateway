@@ -77,7 +77,7 @@ A job keeps the chat id (a phone number), the message text, caption and options,
 
 ## Metrics
 
-`gw_send_total{result}` (`sent` or the error code), `gw_send_duration_seconds`, `gw_send_queue_depth{session}`.
+`gw_send_total{result}` (`sent` or the error code), `gw_send_duration_seconds`, `gw_send_queue_depth{session}`, `gw_send_refused_total{reason}` (the sends the queue did not accept: a limit, or Redis; see [metrics.md](metrics.md)).
 
 ## Bull Board
 

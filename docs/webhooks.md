@@ -196,6 +196,7 @@ The gateway deletes on a schedule (`RetentionService`, a BullMQ job scheduler, s
 | Webhook deliveries (the rows, not the receivers' copies) | older than `DELIVERY_RETENTION_DAYS` (14) | daily at 03:00, server time |
 | Stored messages | older than `MESSAGE_RETENTION_DAYS` (30); an incoming message never published is kept | same run |
 | Idempotency keys of sends | older than 24 hours | same run |
+| Revoked inbound hooks | revoked longer ago than `DELIVERY_RETENTION_DAYS` (14); one that was never revoked is kept | same run |
 
 Each purge runs even when another fails, and a failed run is tried again (3 attempts, a minute apart, growing).
 
@@ -251,7 +252,7 @@ The first three are the management routes. They need a key with the `webhooks` s
 **Limits.**
 
 - **Per hook:** `INBOUND_HOOK_MAX_PER_MINUTE` requests a minute (60 by default; a sliding window, counted from the first valid request, refusals not included). One more is `429 RATE_LIMITED` with `Retry-After`. It is stricter than the allowance of the address, which also applies (`RATE_LIMIT_MAX`, and what protects the route from a caller that invents tokens). The counters live in the memory of the process, so a restart resets them (the gateway is a single instance).
-- **Per session:** `WEBHOOKS_MAX_PER_SESSION` active hooks (20 by default, the same number as for webhooks). One more is `409 MAX_INBOUND_HOOKS_REACHED`; revoking a hook frees its place. Revoked hooks stay in the list and do not count.
+- **Per session:** `WEBHOOKS_MAX_PER_SESSION` active hooks (20 by default, the same number as for webhooks). One more is `409 MAX_INBOUND_HOOKS_REACHED`; revoking a hook frees its place. Revoked hooks stay in the list and do not count, until the daily purge deletes them (see *Retention and stale deliveries*): from then on the hook is gone from the list, revoking it again is `404`, and its URL answers the same `401` as before.
 
 ## Redis for the queues
 

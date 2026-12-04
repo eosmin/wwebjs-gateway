@@ -106,4 +106,8 @@ A person, never the workflow. Do it when a build has passed the checks, or when 
 
 [`ops/prometheus-alerts.yml`](../ops/prometheus-alerts.yml) holds the rules. Put it under `rule_files:` of Prometheus and set the `job` of the `GatewayDown` rule to the name of your scrape job. Each rule has a `description` (what fires it and why that threshold) and an `action` (what to do first). The thresholds are small because the gateway is one instance with a few sessions; raise them with your volume. A test (`tests/ops/prometheus-alerts.spec.ts`) fails when a rule cites a series or label that [`metrics.md`](metrics.md) does not have, so a renamed metric cannot leave an alert that never fires.
 
-Two series are defined but not written by the code yet (`gw_wa_call_duration_seconds`, `gw_wa_call_errors_total`); no alert uses them (plan 10.4).
+`gw_wa_call_duration_seconds{op}` and `gw_wa_call_errors_total{op,type}` measure every call into the library;
+`gw_send_refused_total{reason}` counts the sends the queue did not accept, `gw_dependency_unavailable_total{dependency}`
+the readiness checks that found a dependency down (it only moves while something asks `/ready`), and
+`gw_webhook_deliveries_total{result="deferred"}` the deliveries sent back because their webhook was at its limit. No
+rule uses these four yet: thresholds for them need the volume of a pilot.
