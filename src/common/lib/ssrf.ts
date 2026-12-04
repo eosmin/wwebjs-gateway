@@ -5,7 +5,7 @@ import { Logger } from '@nestjs/common'
 
 import { ValidationError } from '../errors.js'
 
-import { type Family, parseNetwork } from './cidr.js'
+import { type AddressList, type Family, buildCidrList, ipInList, parseNetwork } from './cidr.js'
 import { withTimeout } from './timeout.js'
 
 export interface SsrfPolicy {
@@ -27,6 +27,14 @@ const METADATA_RANGES: readonly (readonly [string, number, Family])[] = [
   ['fe80::', 10, 'ipv6'],
   // The IPv6 metadata address of AWS, inside the unique-local range fc00::/7
   ['fd00:ec2::254', 128, 'ipv6'],
+  // The credentials agent of EKS Pod Identity, and the metadata server of Google Cloud over IPv6
+  ['fd00:ec2::23', 128, 'ipv6'],
+  ['fd20:ce::254', 128, 'ipv6'],
+  // The metadata services of Oracle Cloud (over IPv6, and the one of its Classic service) and of
+  // Scaleway over IPv6
+  ['fd00:c1::a9fe:a9fe', 128, 'ipv6'],
+  ['192.0.0.192', 32, 'ipv4'],
+  ['fd00:42::42', 128, 'ipv6'],
   // The WireServer of Azure (it hands out the credentials of the VM extensions): a public address that
   // only answers from inside Azure, so no other rule would catch it
   ['168.63.129.16', 32, 'ipv4']
@@ -62,6 +70,11 @@ const BLOCKED_RANGES: readonly (readonly [string, number, Family])[] = [
   // IPv4-translated (SIIT): embeds an IPv4 address that could be private
   ['::ffff:0:0:0', 96, 'ipv6'],
   ['2001:db8::', 32, 'ipv6'],
+  // Discard-only, benchmarking, documentation and the segment identifiers of SRv6
+  ['100::', 64, 'ipv6'],
+  ['2001:2::', 48, 'ipv6'],
+  ['3fff::', 20, 'ipv6'],
+  ['5f00::', 16, 'ipv6'],
   ['fc00::', 7, 'ipv6'],
   ['fec0::', 10, 'ipv6'],
   ['fe80::', 10, 'ipv6'],
@@ -117,7 +130,7 @@ export function isBlockedAddress(address: string): boolean {
 
 interface Allowlist {
   hostnames: Set<string>
-  cidrs: BlockList
+  cidrs: AddressList
 }
 
 // An entry is a valid hostname or a valid address/CIDR; `10.0.0.0/99` is neither
@@ -133,17 +146,15 @@ function normalizeHostname(hostname: string): string {
 
 function parseAllowlist(entries: readonly string[]): Allowlist {
   const hostnames = new Set<string>()
-  const cidrs = new BlockList()
+  const networks: string[] = []
   for (const raw of entries) {
     const entry = raw.trim()
     // The entry is the operator's (a host of their network): it goes to the log, never to the caller
     if (!isValidAllowlistEntry(entry)) throw rejectAddress('an entry of the allowlist is invalid')
-    const parsed = parseNetwork(entry)
-    if (parsed === null) hostnames.add(normalizeHostname(entry))
-    else if (parsed.prefix === undefined) cidrs.addAddress(parsed.network, parsed.family)
-    else cidrs.addSubnet(parsed.network, parsed.prefix, parsed.family)
+    if (parseNetwork(entry) === null) hostnames.add(normalizeHostname(entry))
+    else networks.push(entry)
   }
-  return { hostnames, cidrs }
+  return { hostnames, cidrs: buildCidrList(networks) }
 }
 
 function reject(reason: string): ValidationError {
@@ -216,7 +227,7 @@ export async function assertPublicHttpUrl(rawUrl: string, policy: SsrfPolicy): P
       throw rejectAddress('the host resolves to a metadata, link-local or unspecified address')
     }
     if (policy.allowPrivate || !isBlockedAddress(address)) continue
-    const allowed = hostAllowed || allowlist.cidrs.check(address, family)
+    const allowed = hostAllowed || ipInList(allowlist.cidrs, address)
     if (allowed && !neverAllowed.check(address, family)) continue
     throw rejectAddress('the host resolves to a private or reserved address')
   }
