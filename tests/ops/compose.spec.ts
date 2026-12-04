@@ -318,6 +318,26 @@ describe(PROD, () => {
   })
 })
 
+// The one-off containers that stream the saved logins through their output
+describe('deploy/no-container-log.yml', () => {
+  it('keeps Docker from writing that output to its log', () => {
+    expect(read('deploy/no-container-log.yml')).toContain('logging: !override')
+    // `!override` is a tag of Compose: this parser does not know it, and reads the value under it
+    const override = parse(read('deploy/no-container-log.yml'), { logLevel: 'error' }) as Compose
+    expect(override.services).toEqual({ api: { logging: { driver: 'none' } } })
+  })
+})
+
+// Caddy logs a request it could not forward, headers and path included: every backup makes some
+describe('deploy/Caddyfile', () => {
+  it('leaves the headers and the path out of what Caddy logs', () => {
+    const file = read('deploy/Caddyfile')
+
+    expect(file).toMatch(/request>headers delete/)
+    expect(file).toMatch(/request>uri delete/)
+  })
+})
+
 // The healthcheck of production is a script inside the compose file: it is run here for real, against
 // a server that answers as /ready does and a folder of this machine
 describe('the healthcheck of the production gateway', () => {

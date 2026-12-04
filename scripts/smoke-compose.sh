@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Brings up both compose stacks with an image that is already built, waits until every service is
-# healthy, probes the gateway and stops it. CI runs this after it builds the image; on a laptop:
+# healthy, probes the gateway, runs the backup and restore of deploy/ as a drill and stops it. CI runs this after it builds the image; on a laptop:
 #
 #   docker build -t wwebjs-gateway:local . && scripts/smoke-compose.sh wwebjs-gateway:local
 #
@@ -22,7 +22,7 @@ export REDIS_PORT=${REDIS_PORT:-16379}
 export APT_CACHE_BUST=smoke
 # Compose lets a variable of the shell win over the env file: the stacks get what is written below
 unset PUBLIC_BASE_URL ADMIN_API_KEY METRICS_TOKEN POSTGRES_PASSWORD REDIS_PASSWORD REDIS_MAXMEMORY \
-  DATA_MIN_FREE_MB
+  DATA_MIN_FREE_MB BACKUP_OFFBOX_TARGET BACKUP_KEEP_DAYS
 env_file=.env.production.local
 
 # This script writes that file and removes it: one that is already there holds somebody's secrets. It is
@@ -62,6 +62,12 @@ cleanup() {
   "${dev[@]}" down --volumes --timeout 40 >/dev/null 2>&1 || true
   "${prod[@]}" down --volumes --timeout 60 >/dev/null 2>&1 || true
   rm -f "$env_file"
+  docker rm -f "$prefix-nolog" >/dev/null 2>&1 || true
+  # The key and the backups of the drill: throwaway, but a private key all the same
+  if [ -n "${drill:-}" ]; then
+    GNUPGHOME="$drill/gnupg" gpgconf --kill all >/dev/null 2>&1 || true
+    rm -rf "$drill"
+  fi
   docker image rm "$prefix-dev-api" "$prefix-prod-api" >/dev/null 2>&1 || true
   exit "$status"
 }
@@ -114,6 +120,65 @@ if grep -q '^default' <<<"$routes"; then
   exit 1
 fi
 
+echo '--- backup and restore drill'
+# The scripts of deploy/, run against this stack with a key made for the drill
+# In /tmp: gpg-agent refuses a home whose path is too long for its socket
+drill=$(mktemp -d /tmp/gw-drill.XXXXXX)
+mkdir -m 700 "$drill/gnupg"
+export GNUPGHOME="$drill/gnupg"
+export GATEWAY_COMPOSE_PROJECT="$prefix-prod"
+gpg --batch --quiet --passphrase '' --quick-generate-key drill@example.com default default never
+fingerprint=$(gpg --batch --with-colons --list-keys drill@example.com | awk -F: '$1 == "fpr" { print $10; exit }')
+
+# The logins stream through one-off containers: Docker must keep nothing of their output
+deploy/compose.sh --progress quiet -f deploy/no-container-log.yml run --name "$prefix-nolog" \
+  --no-deps -T --entrypoint true api
+test "$(docker inspect --format '{{.HostConfig.LogConfig.Type}}' "$prefix-nolog")" = none
+docker rm "$prefix-nolog" >/dev/null
+
+# What has to come back, and what must not be in a backup
+in_gateway() { "${prod[@]}" exec -T api sh -c "$1"; }
+sql() { "${prod[@]}" exec -T postgres psql -U gateway -d gateway -tAc "$1"; }
+in_gateway 'cd /data/wwebjs_auth &&
+  mkdir -p session-drill .quarantine/session-old session-probe-0123456789ab &&
+  echo saved-login >session-drill/marker &&
+  echo refused >.quarantine/session-old/marker &&
+  echo probe >session-probe-0123456789ab/marker &&
+  echo saved-page >/data/wwebjs_cache/marker'
+sql "create table drill (value text); insert into drill values ('kept')" >/dev/null
+
+BACKUP_DIR="$drill/backups" BACKUP_GPG_RECIPIENT=$fingerprint deploy/backup-sessions.sh 2>"$drill/said"
+# Cron would mail anything else
+if grep -v '^backup: ' "$drill/said"; then
+  echo 'the backup wrote more than its own warnings' >&2
+  exit 1
+fi
+"${prod[@]}" up --detach --no-build --wait --wait-timeout 180
+
+# The server is lost: every volume goes, and the backup is what is left
+"${prod[@]}" down --volumes --timeout 60
+deploy/restore-sessions.sh "$drill"/backups/gateway-backup-*
+"${prod[@]}" up --detach --no-build --wait --wait-timeout 180
+
+test "$(sql 'select value from drill')" = kept
+test "$(in_gateway 'cat /data/wwebjs_auth/session-drill/marker')" = saved-login
+test "$(in_gateway 'cat /data/wwebjs_cache/marker')" = saved-page
+in_gateway 'test ! -e /data/wwebjs_auth/.quarantine/session-old &&
+  test ! -e /data/wwebjs_auth/session-probe-0123456789ab'
+# The gateway runs as node and has to own what came back
+in_gateway 'test -w /data/wwebjs_auth/session-drill/marker'
+METRICS_TOKEN=$metrics_token node scripts/smoke-http.ts "http://127.0.0.1:$API_PORT" --docs=off
+
+# A second restore over a stack that holds data writes nothing
+"${prod[@]}" stop api
+if deploy/restore-sessions.sh "$drill"/backups/gateway-backup-* 2>"$drill/refusal"; then
+  echo 'a restore over existing data was accepted' >&2
+  exit 1
+fi
+grep -q 'not empty' "$drill/refusal"
+"${prod[@]}" start api
+"${prod[@]}" up --detach --no-build --wait --wait-timeout 180
+
 stopped_cleanly "${prod[@]}"
 
-echo 'both stacks came up healthy and stopped cleanly'
+echo 'both stacks came up healthy, the backup was restored and they stopped cleanly'

@@ -1,10 +1,10 @@
 # Deploying on a VPS
 
-What the gateway needs from a server, and what the repository provides for it today: the image and
-`docker-compose.prod.yml`. **The reverse proxy configuration, the backup script and a verification on a
-real server are not available yet: they come with step 11 of the plan** (see "Not available yet" below).
-This guide does not describe files, scripts or commands that do not exist, and
-it does not choose a host: the hosting is an open decision of the owner (`docs/TDD.md` §11). For the same
+What the gateway needs from a server, and what the repository provides for it: the image,
+`docker-compose.prod.yml` and the files of `deploy/` (the reverse proxy, a wrapper of Compose, the backup
+and the restore). CI builds the image, starts the stack and runs a backup and a restore against it.
+**Nothing here has been verified on a real server yet** (see "Not available yet" below). It does not
+choose a host: the hosting is an open decision of the owner (`docs/TDD.md` §11). For the same
 requirements on a managed platform, read [deploy-railway](deploy-railway.md); for what to keep and how to
 restore it, read [backup-restore](backup-restore.md).
 
@@ -18,7 +18,7 @@ restore it, read [backup-restore](backup-restore.md).
 | A disk that survives | `WWEBJS_DATA_PATH` holds the saved login of every session, which is an account credential; `WWEB_CACHE_PATH` holds the saved WhatsApp Web pages. In the image both are under `/data` (`/data/wwebjs_auth`, `/data/wwebjs_cache`) and have to be a **persistent volume** |
 | A browser      | Each started session is its own Chromium, and the gateway needs `PUPPETEER_EXECUTABLE_PATH` to find it. Memory grows with the sessions you start: measure with your own sessions before you size the host (the TDD estimates 200 to 500 MB per session) |
 | TLS and WebSocket | Put a reverse proxy in front: TLS ends there, and it has to pass WebSocket upgrades for `/socket.io` ([websocket](websocket.md)) |
-| Outbound access | To WhatsApp Web, and to the hosts of your webhooks and media URLs |
+| Outbound access | **Direct**, to WhatsApp Web and to the hosts of your webhooks and media URLs: deliveries and media downloads never use a proxy of the environment ([webhooks](webhooks.md)) |
 
 ## The image
 
@@ -53,24 +53,40 @@ docker build --build-arg APT_CACHE_BUST="$(date -u +%G-W%V)" .
 Never add `--privileged`, capabilities, the Docker socket or a folder of the host, and restrict the
 outgoing traffic where you can.
 
+## Preparing the server
+
+A server with a recent Debian or Ubuntu, at least 4 GB of RAM (size it by the sessions: `MAX_SESSIONS`),
+and a DNS name that points to it.
+
+1. **Docker Engine 28 or later** with the Compose plugin, from Docker's own packages. Older engines let
+   other machines of the local network reach a port published on the loopback. A user that may run
+   `docker` is as powerful as `root`.
+2. **Firewall:** allow in only SSH, `80` and `443` (`ufw default deny incoming`). Docker publishes ports
+   around `ufw`, so what protects the gateway is that its only port is on `127.0.0.1`.
+3. **Updates:** turn on unattended security upgrades (`unattended-upgrades` on Debian and Ubuntu). The
+   image gets its own fixes only when it is rebuilt (see "Updating").
+4. **Caddy**, from its official packages, on the same server. Copy `deploy/Caddyfile` to
+   `/etc/caddy/Caddyfile`, put the real name in that copy and reload it (`systemctl reload caddy`). It
+   gets the certificate, passes WebSocket and answers `404` for `/metrics` from outside.
+
 ## The production stack
 
-`docker-compose.prod.yml` runs the gateway, PostgreSQL and Redis on one server. It needs Docker Engine 28
-or later (older engines let other machines of the local network reach a port published on the loopback)
-with the Compose plugin.
+`docker-compose.prod.yml` runs the gateway, PostgreSQL and Redis. `deploy/compose.sh` is `docker compose`
+on that file, with the env file and the week of the build that every command needs.
 
-1. In the root of the repository, create `.env.production.local` readable by its owner only
+1. In the root of the checkout, create `.env.production.local` readable by its owner only
    (`install -m 600 deploy/prod.env.example .env.production.local`) and fill the required values. Git and
-   Docker ignore the file. A variable of the same name exported in your shell wins over it.
-2. Build and start. Every command on this file needs both `--env-file` and `APT_CACHE_BUST`:
+   Docker ignore the file. With the Caddy of above set `TRUST_PROXY_HOPS=1`: the client address (the
+   allowlist of a key and the rate limit) is then read from `X-Forwarded-For`, which is only safe while
+   **nothing but the proxy can reach the port of the gateway**.
+2. Build and start:
 
    ```bash
-   export APT_CACHE_BUST="$(date -u +%G-W%V)"
-   docker compose --env-file .env.production.local -f docker-compose.prod.yml up -d --build --wait
+   deploy/compose.sh up -d --build --wait
+   deploy/compose.sh ps
    ```
 
-3. Point a reverse proxy **of the same server** at `127.0.0.1:3000` (`API_PORT` moves it) and set
-   `TRUST_PROXY_HOPS=1`.
+3. Schedule the backups (below) and run one restore on another machine before you rely on them.
 
 What the file does:
 
@@ -85,7 +101,7 @@ What the file does:
 | Restart and logs | `unless-stopped`; the logs rotate at 10 MB, five files |
 
 - **Unhealthy is a state, not an action:** Docker does not restart the container for it, and nothing
-  notifies you. Watch `docker compose … ps`, or `/ready` and the disk from your own monitoring.
+  notifies you. Watch `deploy/compose.sh ps`, or `/ready` and the disk from your own monitoring.
 - **Sizing `REDIS_MAXMEMORY`:** well above `SEND_QUEUE_MAX_BYTES_TOTAL` (256 MiB by default), with room
   for the deliveries, which have no byte budget. Leave the host memory for the browsers, PostgreSQL and
   the copy Redis makes while it rewrites its AOF.
@@ -97,11 +113,37 @@ What the file does:
   traffic that is forwarded (the metadata address, other machines) in the `DOCKER-USER` chain of iptables
   or at the provider, and traffic to the server itself, which `DOCKER-USER` never sees, in `INPUT` (deny
   what arrives from the Docker bridges).
-- **Never** run `docker compose … down --volumes` on this file: it deletes the saved logins, the database
-  and the queues.
+- **Never** run `deploy/compose.sh down --volumes` unless you mean to delete the saved logins, the
+  database and the queues.
 
 `scripts/smoke-compose.sh <image>` brings both compose files up with a built image, in projects of its own
-that it removes afterwards; CI runs it on every pull request.
+that it removes afterwards, and runs a backup and a restore of the production one; CI runs it on every
+pull request.
+
+## Backups
+
+`deploy/backup-sessions.sh` ([backup-restore](backup-restore.md)) stops the gateway for the time of the
+copy, encrypts to your public key and sends the result to another machine. Prepare the user that owns the
+checkout and may run `docker` (here `deploy`; the names are placeholders):
+
+```bash
+install -d -m 700 -o deploy -g deploy /var/backups/gateway
+sudo -u deploy gpg --import backup-public-key.asc      # the public half only
+sudo -u deploy gpg --list-keys --fingerprint           # the 40 characters, without spaces
+sudo -u deploy ssh-keygen -t ed25519                   # authorize it on the backup machine, and
+sudo -u deploy ssh backup@backup.example.com true      # accept its host key once, after checking it
+```
+
+Run the script once by hand as that user, then schedule it:
+
+```text
+# /etc/cron.d/gateway-backup
+MAILTO=operator@example.com
+17 3 * * * deploy cd /opt/wwebjs-gateway && BACKUP_DIR=/var/backups/gateway BACKUP_GPG_RECIPIENT=<fingerprint> BACKUP_OFFBOX_TARGET=backup@backup.example.com:gateway deploy/backup-sessions.sh >/dev/null
+```
+
+A good run with a target writes only to stdout, and warnings and errors go to stderr, so cron mails what
+needs a person, when the server can send mail.
 
 ## Configuration
 
@@ -130,7 +172,8 @@ the gateway**: publish it to the proxy's network or restrict it with a firewall,
   logins fail, or while the gateway shuts down ([system](system.md)).
 - On `SIGTERM` the gateway shuts down in order and ends within **30 seconds** at most (a fixed limit of the code, not a variable);
   the supervisor's grace period has to be **longer than that**, or the container is killed in the middle
-  of the shutdown ([sessions](sessions.md), [send-queue](send-queue.md)). A restart restores the sessions
+  of the shutdown ([sessions](sessions.md), [send-queue](send-queue.md)). Docker's default of **10
+  seconds kills a gateway that is closing its sessions**; the compose files give 40. A restart restores the sessions
   one after another (`SESSION_START_STAGGER_MS`), without a QR code when the volume is intact.
 - Restart policy: let the supervisor restart the process when it exits. An invalid environment, or a
   Postgres or Redis that cannot be reached at start, ends the process with a message on stderr and exit code
@@ -140,21 +183,29 @@ the gateway**: publish it to the proxy's network or restrict it with a firewall,
 
 ## Updating
 
-Build the new image, stop the gateway (the sessions keep their login; the shutdown does not log them
-out), start it, and the entrypoint migrates the database. Before a change that carries a migration,
-take a backup ([backup-restore](backup-restore.md)). The rollback of a migration is the script of the same
-name in `prisma/rollbacks/`; the rollback of the gateway is the previous commit, built again
+```bash
+deploy/backup-sessions.sh        # with the variables of "Backups": always before a migration
+git pull --ff-only
+deploy/compose.sh up -d --build --wait
+```
+
+The gateway stops (the sessions keep their login; the shutdown does not log them out), starts, and the
+entrypoint migrates the database. Do it at least once a week even with nothing new in the repository: the
+build takes the Debian fixes of the week, Chromium among them. The rollback of a migration is the script of
+the same name in `prisma/rollbacks/`; the rollback of the gateway is the previous commit, built again
 ([upgrading](upgrading.md)).
+
+One effect happens once, and only to a deployment older than pull request #72: the deliveries that it had
+queued count as having no job in the first sweep after the update ([webhooks](webhooks.md)).
 
 ## Not available yet
 
-These are the pieces the plan assigns to step 11, and the reason this guide stays at requirements:
-
-| Missing                                              | Step   |
-| ---------------------------------------------------- | ------ |
-| The `deploy/` files (reverse proxy configuration, backup script) and this guide verified end to end on a real server | 11.5 |
-| Publishing the image from CI and tagging it            | 11.6   |
-| The choice of host                                     | The owner, `docs/TDD.md` §11 |
+| Missing                                                                       | Step   |
+| ----------------------------------------------------------------------------- | ------ |
+| This guide, the backup and the restore verified end to end on a real server   | 11.5   |
+| Firewall rules for the outgoing traffic of the gateway, shipped and verified  | 11.5   |
+| Publishing the image from CI and tagging it                                   | 11.6   |
+| The choice of host                                                            | The owner, `docs/TDD.md` §11 |
 
 Never put the gateway in front of real conversations from the development compose: it has public default
 credentials.
