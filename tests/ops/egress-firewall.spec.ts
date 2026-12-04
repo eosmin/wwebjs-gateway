@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { env as processEnv } from 'node:process'
@@ -34,32 +34,32 @@ describe('the ranges deploy/egress-firewall.sh closes', () => {
 })
 
 describe('deploy/egress-firewall.sh with a fake iptables', () => {
-  // A run starts some twenty processes, and a loaded machine is slow to start each new script
-  jest.setTimeout(30_000)
-
   let dir: string
+
+  // Functions that bash reads before the script, not fake programs: macOS checks every new executable
+  // the first time it runs, one at a time for the whole machine, which slows every spec that runs a
+  // script. Every call is written down; what is loaded through iptables-restore is kept
+  const FAKES = ['iptables', 'ip6tables']
+    .map(
+      tool => `${tool}() { echo "${tool} $*" >>"$FAKE_DIR/calls"; }
+${tool}-restore() { cat >>"$FAKE_DIR/${tool}.loaded"; }`
+    )
+    .join('\n')
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'egress-'))
-    // Every call is written down; what is loaded through iptables-restore is kept
-    for (const tool of ['iptables', 'ip6tables']) {
-      fake(tool, `echo "${tool} $*" >> '${dir}/calls'`)
-      fake(`${tool}-restore`, `cat >> '${dir}/${tool}.loaded'`)
-    }
+    writeFileSync(join(dir, 'fakes.sh'), FAKES)
   })
 
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  function fake(name: string, body: string): void {
-    writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`)
-    chmodSync(join(dir, name), 0o755)
-  }
-
   function run(variables: Record<string, string>): Promise<{ code: number; stderr: string }> {
     const environment = {
-      PATH: `${dir}:${processEnv['PATH'] ?? ''}`,
+      PATH: processEnv['PATH'],
+      BASH_ENV: join(dir, 'fakes.sh'),
+      FAKE_DIR: dir,
       // Never the files of this machine
       EGRESS_ENV_FILE: join(dir, 'egress.env'),
       EGRESS_RESOLV_CONF: join(dir, 'resolv.conf'),

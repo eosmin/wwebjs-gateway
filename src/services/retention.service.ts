@@ -33,9 +33,10 @@ const IDEMPOTENCY_KEPT_MS = MS_PER_DAY
 const SETTLE_FINISHED_MS = 2 * 60 * 1000
 const STALE_PENDING_MS = 30 * 60 * 1000
 const PAGE_SIZE = 500
-// A run reads the queue for at most this many pages (10 000 rows to settle); the rest waits for the
-// next one, ten minutes later. A page whose jobs are all known to be alive needs no new read, and
-// up to MAX_PAGES of those (100 000 rows) are walked past.
+// A run walks at most MAX_PAGES pages of pending rows (100 000) and reads the queue at most
+// MAX_QUEUE_READS times, once for every page or more of rows not known to be alive (10 000 to 20 000
+// rows to settle); the rest waits for the next run, ten minutes later, which goes on from where this
+// one stopped.
 const MAX_QUEUE_READS = 20
 const MAX_PAGES = 200
 const FINISHED_RUNS_KEPT = 10
@@ -76,6 +77,16 @@ export interface SweepResult {
   alive: number
 }
 
+// Where a walk over the pending rows stopped at a limit of its run
+interface WalkPosition {
+  after: DeliveryCursor
+  // What was stale when the walk began: rows that turn stale meanwhile wait for the next walk, so
+  // a walk ends however fast they arrive
+  cutoff: Date
+  // A run from here already failed
+  failed: boolean
+}
+
 const errorKind = (error: unknown): string => (error instanceof Error ? error.name : typeof error)
 
 // What the gateway deletes on a schedule (TDD §6.9, §5.3), and the check that no webhook delivery
@@ -86,6 +97,8 @@ export class RetentionService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(RetentionService.name)
   private queue: Queue | undefined
   private worker: Worker | undefined
+  // In memory: after a restart the walk starts at the oldest row again
+  private position: WalkPosition | undefined
 
   constructor(
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -232,38 +245,97 @@ export class RetentionService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async settlePending(now: Date, result: SweepResult): Promise<void> {
-    const cutoff = new Date(now.getTime() - SETTLE_FINISHED_MS)
-    const orphanCutoff = new Date(now.getTime() - STALE_PENDING_MS)
-    let after: DeliveryCursor | undefined
+    const from = this.position
+    this.position = undefined
+    try {
+      this.position = await this.walk(from, now, result)
+    } catch (error: unknown) {
+      // Tried once more from the same place, so a blip does not throw a long walk away; not for
+      // ever, or a page that always fails would keep the older rows out of sight
+      if (from !== undefined && !from.failed) this.position = { ...from, failed: true }
+      throw error
+    }
+  }
+
+  // Walks the pending rows, oldest first, from where the last run stopped; a walk that ends leaves
+  // the rest of the run to the next one, from the oldest. A row the last read of the queue showed
+  // alive costs nothing more; the others are in doubt, and once a page of them is gathered (or the
+  // walk ends) the queue is read again and they are settled by that read. It always comes after the
+  // rows were listed, so a job queued after an earlier read (a manual retry) is in sight before its
+  // row is touched. Resolves where the run stopped, or nothing when it reached the end.
+  private async walk(
+    from: WalkPosition | undefined,
+    now: Date,
+    result: SweepResult
+  ): Promise<WalkPosition | undefined> {
+    const latest = new Date(now.getTime() - SETTLE_FINISHED_MS)
+    let { after, cutoff } = from ?? { after: undefined, cutoff: latest }
+    let resumed = from !== undefined
     let states: Map<string, DeliveryJobState> | undefined
+    let doubtful: DeliveryCursor[] = []
     let reads = 0
-    for (let page = 0; page < MAX_PAGES && reads < MAX_QUEUE_READS; page += 1) {
-      const stale = await this.deliveries.listStalePending(cutoff, PAGE_SIZE, after)
-      if (stale.length === 0) break
-      // Read again for any row not known to be alive, so a job queued after an earlier read (a
-      // manual retry) is in sight before its row is touched
-      const known = states
-      if (known === undefined || stale.some(row => known.get(row.id) !== 'live')) {
-        states = await this.deliveryQueue.jobStates()
-        reads += 1
+    let ended = false
+    const settleDoubtful = async (): Promise<void> => {
+      states = await this.settle(doubtful, now, result)
+      doubtful = []
+      reads += 1
+    }
+    for (let page = 0; !ended && page < MAX_PAGES && reads < MAX_QUEUE_READS; page += 1) {
+      let stale: DeliveryCursor[]
+      try {
+        stale = await this.deliveries.listStalePending(cutoff, PAGE_SIZE, after)
+      } catch (error: unknown) {
+        // What was listed already is not lost with the page that could not be
+        if (doubtful.length > 0) {
+          await settleDoubtful().catch((failure: unknown) => {
+            this.logger.error(`Rows in doubt could not be settled: ${errorKind(failure)}`)
+          })
+        }
+        throw error
       }
       for (const row of stale) {
-        const state = states?.get(row.id)
-        // A row a retry is putting back is as good as alive, whatever its old job says
-        if (state === 'live' || this.deliveryQueue.requeuedSinceRead(row.id)) {
-          result.alive += 1
-          continue
-        }
-        if (state === 'delivered') {
-          if (await this.deliveries.succeedUnrecorded(row.id, now)) result.delivered += 1
-          continue
-        }
-        if (state === undefined && row.createdAt >= orphanCutoff) continue
-        if (await this.deliveries.failUnqueued(row.id, reasonFor(state))) result.failed += 1
+        if (states?.get(row.id) === 'live') result.alive += 1
+        else doubtful.push(row)
       }
-      after = stale.at(-1)
-      if (stale.length < PAGE_SIZE) break
+      ended = stale.length < PAGE_SIZE
+      after = stale.at(-1) ?? after
+      const wraps = ended && resumed
+      // Before the oldest are listed again, so that no row is gathered twice
+      if (doubtful.length >= PAGE_SIZE || (wraps && doubtful.length > 0)) await settleDoubtful()
+      if (wraps) {
+        resumed = false
+        ended = false
+        after = undefined
+        cutoff = latest
+      }
     }
+    if (doubtful.length > 0) await settleDoubtful()
+    return ended || after === undefined ? undefined : { after, cutoff, failed: false }
+  }
+
+  // Reads the queue and changes the rows it says have nothing left to run them; returns what it read
+  private async settle(
+    rows: readonly DeliveryCursor[],
+    now: Date,
+    result: SweepResult
+  ): Promise<Map<string, DeliveryJobState>> {
+    const orphanCutoff = new Date(now.getTime() - STALE_PENDING_MS)
+    const states = await this.deliveryQueue.jobStates()
+    for (const row of rows) {
+      const state = states.get(row.id)
+      // A row a retry is putting back is as good as alive, whatever its old job says
+      if (state === 'live' || this.deliveryQueue.requeuedSinceRead(row.id)) {
+        result.alive += 1
+        continue
+      }
+      if (state === 'delivered') {
+        if (await this.deliveries.succeedUnrecorded(row.id, now)) result.delivered += 1
+        continue
+      }
+      if (state === undefined && row.createdAt >= orphanCutoff) continue
+      if (await this.deliveries.failUnqueued(row.id, reasonFor(state))) result.failed += 1
+    }
+    return states
   }
 
   private reportSweep(result: SweepResult): void {

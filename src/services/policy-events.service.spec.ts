@@ -26,7 +26,7 @@ function setup() {
       return stops.reach
     }),
     handleIncoming: jest.fn((_s: string, _c: string, _t: string) => Promise.resolve(false)),
-    holdIncoming: jest.fn((_s: string, _c: string, _t: string) => Promise.resolve()),
+    holdIncoming: jest.fn((_s: string, _c: string, _t: string) => Promise.resolve(undefined)),
     settleHeld: jest.fn((_s: string) => Promise.resolve()),
     onDeferredOptOut: jest.fn((fn: (sessionId: string, chatId: string) => void) => {
       listeners.held = fn

@@ -179,6 +179,7 @@ internal link is broken or when a guide is missing from this list.
 - [ADR 0033](docs/adr/0033-a-long-wait-of-one-chat-leaves-the-send-lane.md): a long wait of one chat leaves the send lane, and quiet hours are not time waited.
 - [ADR 0034](docs/adr/0034-pause-a-webhook-that-keeps-failing.md): a webhook that keeps failing is paused, and its deliveries wait or become dead letters.
 - [ADR 0035](docs/adr/0035-bound-the-delivery-queue-in-bytes.md): the delivery queue is bounded in bytes; a delivery that does not fit goes without its file, then to the dead letters.
+- [ADR 0036](docs/adr/0036-hold-before-the-insert.md): an incoming message is held for the send policy before it is stored, on disk when Redis does not take it.
 - [ADR 0037](docs/adr/0037-filter-the-outgoing-traffic-on-the-server.md): what the browser may not reach is closed by a firewall of the server.
 
 ## Repository settings

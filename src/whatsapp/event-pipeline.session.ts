@@ -60,6 +60,9 @@ export interface SessionPipelineOptions {
   policyTimeoutMs: number
 }
 
+// Ends what one hold of the send policy did: whether the table has the message now
+export type HeldRelease = (stored: boolean) => Promise<void>
+
 export interface SessionPipelineDeps {
   client: Pick<WhatsAppClientPort, 'onEvent' | 'onSkipped' | 'fetchMessages'>
   messages: PipelineMessages
@@ -74,9 +77,9 @@ export interface SessionPipelineDeps {
   // opt-out keywords of the session): true when the chat was just suppressed. Absent while nothing
   // provides it; the messages then stay pending for a later start.
   handleIncoming?(chatId: string, text: string): Promise<boolean>
-  // Remembers, without the database, an incoming message the policy could not see, so the policy
+  // Remembers, without the database, an incoming message that is not stored yet, so the policy
   // allows no send to the chat before it compared it with the opt-out keywords
-  holdIncoming?(chatId: string, text: string): Promise<void>
+  holdIncoming?(chatId: string, text: string): Promise<HeldRelease | undefined>
   // Makes the policy see what is held, by this process or an earlier one
   settleHeld?(): Promise<void>
   // The events about a message the shutdown kept back, for the run that publishes the message
@@ -316,7 +319,11 @@ export class SessionEventPipeline {
   private accept(event: ClientEvent): void {
     if (this.closed) return
     this.deps.metrics.events.inc({ event: event.event })
-    this.enqueue(() => this.process(event))
+    // At once, not in its turn: the events ahead of it can be waiting on a slow database, and
+    // until the message is stored nothing else remembers that the contact may have asked to stop
+    const held =
+      isMessageEvent(event) && !event.data.fromMe ? this.holdAhead(event.data) : undefined
+    this.enqueue(() => this.process(event, held))
   }
 
   // Every task catches its own failures, so the chain never breaks
@@ -324,16 +331,20 @@ export class SessionEventPipeline {
     this.intake = this.intake.then(task)
   }
 
-  private async process(event: ClientEvent): Promise<void> {
+  private async process(
+    event: ClientEvent,
+    held: Promise<HeldRelease | undefined> | undefined
+  ): Promise<void> {
     try {
+      const release = await held
+      if (this.closed) return await this.releaseHeld(release, false)
       const key = this.dedupeKey(event)
-      if (this.closed || (key !== undefined && !(await this.claim(key)))) return
-      // A message that was not stored cannot be replayed: its repeat must not be taken for a duplicate
+      if (key !== undefined && !(await this.claim(key))) return await this.dropLive(event, release)
       const stored = await this.store(event)
+      // A message that was not stored cannot be replayed: its repeat must not be taken for a duplicate
       if (!stored && key !== undefined) await this.unclaim(key)
-      // Before the message goes out: nothing else remembers that the contact may have asked to stop
-      if (!stored && isMessageEvent(event) && !event.data.fromMe)
-        await this.holdUnstored(event.data)
+      await this.releaseHeld(release, stored !== false)
+      if (!stored && isMessageEvent(event) && !event.data.fromMe) this.keepHeld()
       // The key of Redis can be lost (a restart, an eviction): the stored message remembers
       if (stored && isMessageEvent(event) && !(await this.firstDelivery(event))) return
       // Only what is stored moves the baseline: a message that was not cannot be replayed
@@ -365,16 +376,32 @@ export class SessionEventPipeline {
 
   private async admit(messages: MessageDto[]): Promise<number> {
     let admitted = 0
+    const holds = new Map(
+      messages.map(message => [
+        message,
+        message.fromMe || this.closed ? undefined : this.holdAhead(message)
+      ])
+    )
     for (const message of messages) {
       if (this.closed) break
       try {
         const event: ClientEvent = { event: 'message', data: message }
+        const release = await holds.get(message)
         const key = this.dedupeKey(event)
-        if (key !== undefined && !(await this.claim(key))) continue
+        if (key !== undefined && !(await this.claim(key))) {
+          const row = message.fromMe
+            ? 'there'
+            : await this.rowOf({ event: 'message', data: message })
+          if (row !== 'missing') {
+            await this.dropRepeat(release, row)
+            continue
+          }
+        }
         const stored = await this.store(event)
+        await this.releaseHeld(release, stored !== false)
         if (!stored) {
           if (key !== undefined) await this.unclaim(key)
-          if (!message.fromMe) await this.holdUnstored(message)
+          if (!message.fromMe) this.keepHeld()
           continue
         }
         if (!(await this.firstDelivery(event))) continue
@@ -392,19 +419,60 @@ export class SessionEventPipeline {
     return admitted
   }
 
-  private async holdUnstored(message: MessageDto): Promise<void> {
-    if (!this.deps.holdIncoming) return
+  private async holdAhead(message: MessageDto): Promise<HeldRelease | undefined> {
+    if (!this.deps.holdIncoming) return undefined
     try {
-      await withTimeout(
+      return await withTimeout(
         this.deps.holdIncoming(message.chatId, message.body),
         this.options.policyTimeoutMs,
         'send policy hold'
       )
     } catch (error) {
       this.fail('policy', error)
+      return undefined
     }
+  }
+
+  // An entry that stays is only compared once more
+  private async releaseHeld(release: HeldRelease | undefined, stored: boolean): Promise<void> {
+    if (!release) return
+    try {
+      await withTimeout(release(stored), this.options.policyTimeoutMs, 'send policy release')
+    } catch (error) {
+      this.fail('policy', error)
+    }
+  }
+
+  // The message could not be stored: the policy has to compare what it holds
+  private keepHeld(): void {
+    if (!this.deps.holdIncoming) return
     this.unsettled = true
     this.schedulePolicyRetry()
+  }
+
+  // Whether the table has the message of a taken claim; `unknown` when it cannot say
+  private async rowOf({ data }: MessageEvent): Promise<'there' | 'missing' | 'unknown'> {
+    try {
+      const row = await this.deps.messages.findById(this.options.sessionId, data.id)
+      return row ? 'there' : 'missing'
+    } catch (error) {
+      this.fail('dedupe', error)
+      return 'unknown'
+    }
+  }
+
+  // A live repeat is dropped on the claim alone; its entry leaves only if the table has the message
+  private async dropLive(event: ClientEvent, release: HeldRelease | undefined): Promise<void> {
+    if (!release || !isMessageEvent(event)) return
+    await this.dropRepeat(release, await this.rowOf(event))
+  }
+
+  private async dropRepeat(
+    release: HeldRelease | undefined,
+    row: 'there' | 'missing' | 'unknown'
+  ): Promise<void> {
+    await this.releaseHeld(release, row === 'there')
+    if (row !== 'there') this.keepHeld()
   }
 
   private dedupeKey(event: ClientEvent): string | undefined {
