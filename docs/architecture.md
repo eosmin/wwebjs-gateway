@@ -129,9 +129,12 @@ sessions are restored in the background, without holding `/ready` ([sessions](se
 go away later, `/ready` answers `503` while `/health` stays `200`, and the workers resume by
 themselves when they return ([system](system.md)).
 
-On `SIGTERM` or `SIGINT` the gateway closes the send queue first (a call in flight finishes within a
-bounded time, a send that only waits goes back to the queue), then destroys the clients **without
-logging out** and closes Postgres and Redis; a hard exit timer ends a shutdown that hangs
+On `SIGTERM`, `SIGINT`, `SIGHUP`, `SIGQUIT` or `SIGUSR2` the gateway turns `/ready` to `503` at once, publishes, sorted, the messages
+the order buffers hold (up to 5 s; what does not go out in time stays stored and the next `ready`
+publishes it), closes the send queue (a call in flight finishes within a bounded time, a send that
+only waits goes back to the queue) and lets the webhook dispatcher store and queue its deliveries
+(up to 5 s). All of it comes before Nest's shutdown, whose first phase stops the consumers of the
+event bus. Then it destroys the clients **without logging out** and closes Postgres and Redis; a hard exit timer ends a shutdown that hangs
 ([send-queue](send-queue.md), [sessions](sessions.md)).
 
 ## Single instance, on purpose

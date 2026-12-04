@@ -1,4 +1,4 @@
-import { Inject, Injectable, type OnApplicationShutdown } from '@nestjs/common'
+import { Inject, Injectable, Logger, type OnApplicationShutdown } from '@nestjs/common'
 
 import { withTimeout } from '../common/lib/timeout.js'
 import { APP_CONFIG } from '../config/config.module.js'
@@ -29,6 +29,8 @@ const FETCH_TIMEOUT_MS = 10_000
 const POLICY_TIMEOUT_MS = 5000
 const REPLAY_DELAY_MS = 5000
 const MAX_REPLAY_DELAY_MS = 60_000
+// The shutdown has 30 s in all (HARD_EXIT_MS): publishing what the buffers hold gets a part of it
+const SHUTDOWN_FLUSH_TIMEOUT_MS = 5000
 
 // What the send policy does with an incoming message: true when it suppressed the chat. The policy
 // lives in the messaging module, which imports this one, so it registers itself here.
@@ -49,6 +51,7 @@ export interface OpenSessionOptions {
 // with `publish`, so one `seq` counter orders everything a session emits.
 @Injectable()
 export class EventPipelineService implements OnApplicationShutdown {
+  private readonly logger = new Logger(EventPipelineService.name)
   private readonly pipelines = new Map<string, SessionEventPipeline>()
   private readonly sequencer: EventSequencer
   private readonly seqAllocator: SeqAllocator
@@ -165,6 +168,26 @@ export class EventPipelineService implements OnApplicationShutdown {
     data: WaEventPayloadMap[E]
   ): Promise<void> {
     return this.sequencer.publish(sessionId, event, data)
+  }
+
+  // Publishes what every order buffer holds, in order. The signal handler (`serve.ts`) calls it before
+  // `app.close()`, while the webhook dispatcher and the socket gateway still listen to the bus: Nest
+  // stops them in `onModuleDestroy`, before any `beforeApplicationShutdown`. A buffer that cannot be
+  // published in time is dropped by `closeAll`: its rows stay unemitted and the next
+  // `ready` feeds them back.
+  async flushAll(): Promise<void> {
+    await Promise.all(
+      [...this.pipelines.entries()].map(async ([sessionId, pipeline]) => {
+        try {
+          await withTimeout(pipeline.flush(), SHUTDOWN_FLUSH_TIMEOUT_MS, 'shutdown flush')
+        } catch (error) {
+          const kind = error instanceof Error ? error.name : typeof error
+          this.logger.error(`Flushing the order buffers failed (session ${sessionId}): ${kind}`)
+        } finally {
+          pipeline.halt()
+        }
+      })
+    )
   }
 
   // Closes every pipeline, then brings the `seq` bounds to the last numbers delivered. The session

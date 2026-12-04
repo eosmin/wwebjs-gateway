@@ -141,7 +141,7 @@ await check('GET /v1/system/info without a key', async () => {
   return statusProblem(response, 401) ?? (code === 'UNAUTHORIZED' ? undefined : 'not UNAUTHORIZED')
 })
 
-// Nothing else tests that main.ts calls setupDocs, or that it leaves it out when the docs are off
+// Nothing else tests that serve.ts calls setupDocs, or that it leaves it out when the docs are off
 await check('GET /docs/json', async () =>
   statusProblem(await get('/docs/json'), docs === '--docs=on' ? 200 : 404)
 )

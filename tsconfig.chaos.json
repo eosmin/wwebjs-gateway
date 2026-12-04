@@ -1,0 +1,17 @@
+{
+  // The gateway process of the resilience suites is compiled with the TypeScript compiler, as
+  // `nest build` does: Nest needs the `design:paramtypes` metadata of the decorators, which the
+  // transpilers that run TypeScript directly (tsx, esbuild) do not emit
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "./node_modules/.cache/chaos-gateway",
+    // `chaos-app.ts` holds assertions the parent uses: their types, never called by the child
+    "types": ["node", "jest"],
+    "sourceMap": false,
+    "incremental": true,
+    "tsBuildInfoFile": "./node_modules/.cache/chaos-gateway/.tsbuildinfo"
+  },
+  "include": ["tests/helpers/chaos-gateway-process.ts"],
+  "exclude": ["node_modules", "dist"]
+}

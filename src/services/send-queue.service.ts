@@ -123,8 +123,14 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     for (const session of await this.sessionRows.list()) await this.lane(session.id)
   }
 
-  // Runs before the sessions are stopped and before Redis closes: the workers finish or yield their job
+  // Runs before the sessions are stopped and before Redis closes
   async onModuleDestroy(): Promise<void> {
+    await this.drain()
+  }
+
+  // The workers finish or yield their job. The graceful shutdown calls it before Nest destroys the
+  // modules, while the webhook and socket consumers still hear the result of a drained send.
+  async drain(): Promise<void> {
     this.closing = true
     this.unsubscribeRemoved?.()
     const lanes = await Promise.all([...this.lanes.values()].map(lane => lane.catch(() => null)))

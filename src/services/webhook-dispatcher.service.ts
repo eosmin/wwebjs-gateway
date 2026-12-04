@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 
 import { Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common'
 
+import { withTimeout } from '../common/lib/timeout.js'
 import { APP_CONFIG } from '../config/config.module.js'
 import type { AppConfig } from '../config/env.schema.js'
 import type { Webhook } from '../database/models.js'
@@ -16,6 +17,8 @@ import { redactForStorage, shapeForWebhook } from './webhook-payload.js'
 import { WebhookService } from './webhook.service.js'
 
 const NOT_QUEUED = 'The delivery could not be queued'
+
+const DRAIN_TIMEOUT_MS = 5000
 
 // From the event bus to the delivery queue (TDD §6.9): one delivery per enabled webhook that wants
 // the event. Deliveries are independent, so a webhook that fails here never holds back another one,
@@ -32,6 +35,8 @@ const NOT_QUEUED = 'The delivery could not be queued'
 export class WebhookDispatcherService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(WebhookDispatcherService.name)
   private stop: (() => void) | undefined
+  // Dispatches in flight, for the shutdown to wait for before the delivery queue closes
+  private readonly inFlight = new Set<Promise<void>>()
 
   constructor(
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -44,12 +49,36 @@ export class WebhookDispatcherService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit(): void {
-    this.stop = this.bus.subscribe(ALL_EVENTS, event => this.dispatch(event))
+    this.stop = this.bus.subscribe(ALL_EVENTS, event => this.track(this.dispatch(event)))
   }
 
   onModuleDestroy(): void {
     this.stop?.()
     this.stop = undefined
+  }
+
+  // Resolves once no dispatch is left storing or queuing its deliveries, those that start while it
+  // waits included. Bounded: a frozen database or a hung media download must not spend the shutdown.
+  async drain(): Promise<void> {
+    try {
+      await withTimeout(this.settle(), DRAIN_TIMEOUT_MS, 'webhook dispatch drain')
+    } catch (error: unknown) {
+      const kind = error instanceof Error ? error.name : typeof error
+      this.logger.error(`${this.inFlight.size} webhook dispatches did not end (${kind})`)
+    }
+  }
+
+  private async settle(): Promise<void> {
+    while (this.inFlight.size > 0) await Promise.allSettled([...this.inFlight])
+  }
+
+  private track(work: Promise<void>): Promise<void> {
+    this.inFlight.add(work)
+    const forget = (): void => {
+      this.inFlight.delete(work)
+    }
+    void work.then(forget, forget)
+    return work
   }
 
   // Resolves once every delivery was stored and queued; never rejects

@@ -26,6 +26,7 @@ const PING_TIMEOUT_MS = 2000
 @Injectable()
 export class ReadinessService {
   private readonly logger = new Logger(ReadinessService.name)
+  private stopping = false
 
   constructor(
     @Inject(HealthCheckService) private readonly health: HealthCheckService,
@@ -35,6 +36,13 @@ export class ReadinessService {
     @Inject(APP_CONFIG) private readonly config: Pick<AppConfig, 'WWEBJS_DATA_PATH'>
   ) {}
 
+  // The first thing a stop signal does (TDD §6.14): Terminus only flips to `shutting_down` in
+  // `beforeApplicationShutdown`, after the send queue has drained, and the orchestrator must stop
+  // routing to the gateway before that
+  beginShutdown(): void {
+    this.stopping = true
+  }
+
   // No dependency is probed: the process answering is the signal
   liveness(): Promise<HealthResultDto> {
     return this.run([])
@@ -43,6 +51,7 @@ export class ReadinessService {
   // Postgres and Redis answer, and the folder of the saved logins takes files. The attempt callbacks return nothing, because whatever they return is
   // added to the public result.
   readiness(): Promise<HealthResultDto> {
+    if (this.stopping) return Promise.resolve({ status: 'shutting_down', details: {} })
     return this.run([
       () =>
         this.indicators

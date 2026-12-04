@@ -121,7 +121,12 @@ needs for the ESM-only packages of Nest 12. If you run `jest` through another to
   `docker-compose.yml`) on free loopback ports, labelled `wwebjs-gw.chaos=1`, and removes them at the end,
   so they never touch the stack of `pnpm infra:up`. A run that died leaves its containers behind:
   `docker rm -f $(docker ps -aq --filter label=wwebjs-gw.chaos=1)`. Redis is stopped with SIGTERM; with
-  SIGKILL the AOF (`appendfsync everysec`) may lose the last second of writes.
+  SIGKILL the AOF (`appendfsync everysec`) may lose the last second of writes. Three more suites
+  (`crash-restart`, `graceful-shutdown`, `half-dead-boot`) start the gateway as a process of its own
+  (`tests/helpers/chaos-process.ts`, on the fake client, through `src/serve.ts` like `main.ts`) to send it a real
+  SIGKILL or SIGTERM or to start it against a dependency that is down.
+  That process is compiled first with `tsc` (`tsconfig.chaos.json`, into `node_modules/.cache`), since
+  the transpilers that run TypeScript directly do not emit the metadata Nest injects by.
 - **Nothing in CI reaches WhatsApp.** What needs a real account is checked by hand with a test account
   and the protocol of [sessions](sessions.md) ("Checking an upgrade of whatsapp-web.js with a real
   account"): never use a production number.
