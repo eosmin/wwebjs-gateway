@@ -55,6 +55,9 @@ docker compose up
 The compose stack runs with the development credentials of `.env.example` and publishes its ports on
 `127.0.0.1` only: it is for a development machine, never for a server.
 
+Use Docker Engine 28 or later: older engines let other machines of the local network reach a port
+published on the loopback. A server uses `docker-compose.prod.yml` instead ([`docs/deploy-vps.md`](docs/deploy-vps.md)).
+
 If a default port is taken, move it: `API_PORT=3001 POSTGRES_PORT=5433 REDIS_PORT=6380 docker compose up`.
 
 `pnpm bootstrap` creates `.env.local` from `.env.example`, with a random `ADMIN_API_KEY` and
