@@ -1,0 +1,93 @@
+name: Weekly image scan
+
+# The image is scanned on every pull request and push to main (ci.yml), so a vulnerability published
+# after the last one stays unseen until the next. This workflow builds the image of main once a week
+# and scans it as the required job does, with the same .trivyignore (whose entries expire).
+#
+# - It builds from nothing, with no layer cache: every apt package is the one a build of that day gets,
+#   so a finding is one that a rebuild does not fix. The base stays the one pinned in the Dockerfile.
+# - It publishes no image and holds no secret.
+# - The scan job can only read the repository. Only the report job can write issues, and it has no
+#   checkout. One issue stays open while the scan does not pass; a person closes it.
+# - It looks at what main builds, not at what a server runs: a deployed image changes when rebuilt.
+# - GitHub disables scheduled workflows after 60 days without repository activity; re-enable it in the
+#   Actions tab (or run it by hand) if the runs stop.
+on:
+  schedule:
+    - cron: '23 7 * * 1'
+  workflow_dispatch:
+  # A change to this file is tried before it reaches main
+  pull_request:
+    paths: ['.github/workflows/image-scan.yml']
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  # Not named like a job of ci.yml: the ruleset of main requires those names
+  image-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the image from nothing
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          tags: wwebjs-gateway:ci
+          load: true
+          push: false
+          pull: true
+          no-cache: true
+      - name: Scan the image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: wwebjs-gateway:ci
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          # Accepted findings, each with a reason and an expiry
+          trivyignores: .trivyignore
+          exit-code: '1'
+
+  # A red scheduled run only reaches whoever last edited its schedule, so main gets an issue. Not
+  # `failure()`: a job that ran out of time is reported as cancelled.
+  report:
+    needs: image-scan
+    if: always() && needs.image-scan.result != 'success' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      # Both are read by the gh CLI
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      LABEL: image-scan
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Open the issue of the scan, or add this run to it
+        run: |
+          # Create the label once; any failure other than "already exists" shows up here, not later
+          if ! gh label list --limit 200 --json name --jq '.[].name' | grep -qx "$LABEL"; then
+            gh label create "$LABEL" --color B60205 --description 'The weekly scan of the image did not pass'
+          fi
+
+          # Listed on its own line: a listing that fails stops here instead of opening a second issue
+          open="$(gh issue list --label "$LABEL" --state open --limit 1 --json number --jq '.[].number')"
+
+          printf 'The weekly build and scan of the image of main did not pass: %s\n\nRead the log of the run. If the scan lists findings, each has a published fix that a build from nothing did not bring in: usually the pinned base image or a dependency has to move. If the build or the scanner itself failed, or the run timed out, the image was not scanned: run it again. What to do is in docs/operations.md, "The weekly scan of the image". Close this issue when a run passes.\n' "$RUN_URL" > body.md
+
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body-file body.md
+          else
+            gh issue create --title 'Weekly image scan: failed' --body-file body.md --label "$LABEL"
+          fi
