@@ -39,7 +39,7 @@ it only when its parent is process 1 and the gateway is not process 1.
   folder mounted, and outgoing traffic restricted where the platform can do it. The SSRF guard covers the requests
   the gateway makes for webhooks and media, not those of the browser. Both compose files set the least privileges
   (steps 11.3 and 11.4). Compose cannot filter traffic by destination, so restricting what leaves the container is
-  left to the firewall of the server (`docs/deploy-vps.md`; plan, step 11.5).
+  left to the firewall of the server (`docs/deploy-vps.md`; [ADR 0037](0037-filter-the-outgoing-traffic-on-the-server.md)).
 - A rebuild of the same commit can hold a newer Chromium or newer Debian packages. The pin by digest fixes where the
   build starts, not everything it installs; the scan of the built image judges the result.
 - Dependabot does not read the service containers of a workflow, so moving a compose image needs the copy in

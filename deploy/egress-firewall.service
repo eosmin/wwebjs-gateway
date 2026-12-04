@@ -1,0 +1,21 @@
+# Puts the rules of deploy/egress-firewall.sh in place on every boot, before Docker starts a container
+# (docs/deploy-vps.md). The script runs from a copy that root owns, never from the checkout:
+#   install -o root -g root -m 755 deploy/egress-firewall.sh /usr/local/sbin/wwebjs-egress-firewall
+# Apply a changed setting with `systemctl reload egress-firewall`: a stop or a restart of this unit
+# stops or restarts Docker, and every container with it.
+[Unit]
+Description=Outgoing traffic filter of the wwebjs-gateway containers
+Wants=network-online.target
+After=network-online.target systemd-resolved.service
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# The script reads its settings from /etc/wwebjs-gateway/egress.env itself
+ExecStart=/usr/local/sbin/wwebjs-egress-firewall apply
+ExecReload=/usr/local/sbin/wwebjs-egress-firewall apply
+
+[Install]
+# Docker does not start while the rules cannot be put in place
+RequiredBy=docker.service

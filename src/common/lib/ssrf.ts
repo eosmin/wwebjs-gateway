@@ -81,6 +81,18 @@ const BLOCKED_RANGES: readonly (readonly [string, number, Family])[] = [
   ['ff00::', 8, 'ipv6']
 ]
 
+type Range = readonly [string, number, Family]
+
+const ipv4Of = (ranges: readonly Range[]): readonly string[] =>
+  ranges
+    .filter(([, , family]) => family === 'ipv4')
+    .map(([network, prefix]) => `${network}/${prefix}`)
+
+// The IPv4 ranges of the guard in `address/prefix` form: the firewall of the server
+// (deploy/egress-firewall.sh) closes the same ones for the browser, and a spec holds them equal
+export const METADATA_IPV4_RANGES = ipv4Of(METADATA_RANGES)
+export const BLOCKED_IPV4_RANGES = ipv4Of([...BLOCKED_RANGES, ...METADATA_RANGES])
+
 // BlockList also matches an IPv4-mapped IPv6 address (::ffff:127.0.0.1) against the IPv4 rules
 const blockedRanges = new BlockList()
 for (const [network, prefix, family] of [...BLOCKED_RANGES, ...METADATA_RANGES]) {
