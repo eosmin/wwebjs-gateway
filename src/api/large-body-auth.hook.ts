@@ -4,7 +4,11 @@ import { ThrottlerStorage, normalizeIp } from '@nestjs/throttler'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 
 import { AppError } from '../common/errors.js'
-import { describeException, type ErrorBody } from '../common/filters/all-exceptions.filter.js'
+import {
+  describeException,
+  type ErrorBody,
+  retryAfterSecondsOf
+} from '../common/filters/all-exceptions.filter.js'
 import { extractApiKey } from '../common/guards/api-key.guard.js'
 import { type CountedRequest, RATE_LIMIT_WINDOW_MS } from '../common/guards/rate-limit.js'
 import { requestClientIp } from '../common/lib/client-ip.js'
@@ -16,6 +20,11 @@ import { REQUEST_ID_HEADER } from '../infra/logger/logger.config.js'
 import { AuthService } from '../services/auth.service.js'
 
 const RATE_LIMIT_SECONDS = RATE_LIMIT_WINDOW_MS / 1000
+
+const rateLimitSeconds = (error: AppError): number => {
+  const seconds = error.details?.['retryAfterSeconds']
+  return typeof seconds === 'number' ? seconds : RATE_LIMIT_SECONDS
+}
 
 // Fastify reads the whole body of a route before any Nest guard runs, so the 40 MiB the send routes
 // accept would be buffered for whoever asks, key or not. This hook runs first (`onRequest`): a body
@@ -52,9 +61,11 @@ export class LargeBodyAuthHook implements OnModuleInit {
       )
       const body: ErrorBody = { error: { ...described, requestId: request.id } }
       void reply.header(REQUEST_ID_HEADER, request.id)
-      if (error instanceof AppError && error.code === 'RATE_LIMITED') {
-        void reply.header('retry-after', error.details?.['retryAfterSeconds'] ?? RATE_LIMIT_SECONDS)
-      }
+      const retryAfter =
+        error instanceof AppError && error.code === 'RATE_LIMITED'
+          ? rateLimitSeconds(error)
+          : retryAfterSecondsOf(error, described.code)
+      if (retryAfter !== undefined) void reply.header('retry-after', String(retryAfter))
       await reply.status(status).send(body)
     }
   }
