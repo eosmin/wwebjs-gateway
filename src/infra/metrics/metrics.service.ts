@@ -53,6 +53,7 @@ export interface Metrics {
   authQuarantined: Counter
   logouts: Counter<'reason'>
   waWebBuild: Gauge<'version'>
+  waCallHookMissing: Gauge
   waWebDrift: Counter<'kind' | 'target'>
   reconcileRecovered: Counter
   policyDecisions: Counter<'rule' | 'decision'>
@@ -90,6 +91,7 @@ export function createMetrics(registry: Registry): Metrics {
     authQuarantined: counter(registry, d.authQuarantined),
     logouts: counter(registry, d.logouts),
     waWebBuild: gauge(registry, d.waWebBuild),
+    waCallHookMissing: gauge(registry, d.waCallHookMissing),
     waWebDrift: counter(registry, d.waWebDrift),
     reconcileRecovered: counter(registry, d.reconcileRecovered),
     policyDecisions: counter(registry, d.policyDecisions),

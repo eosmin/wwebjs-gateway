@@ -208,6 +208,12 @@ export const METRIC_DEFINITIONS = {
     help: 'Sessions running each WhatsApp Web build, by version (2.3000.<number>, or unknown).',
     labels: ['version']
   },
+  waCallHookMissing: {
+    name: 'gw_wa_call_hook_missing',
+    type: 'gauge',
+    help: 'Ready sessions whose WhatsApp Web build has no hook for incoming calls: their calls are not reported.',
+    labels: []
+  },
   waWebDrift: {
     name: 'gw_wa_web_drift_errors_total',
     type: 'counter',

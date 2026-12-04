@@ -339,10 +339,24 @@ describe('sessions API (integration)', () => {
 
   it('reports the status and the WhatsApp Web version of the session in the system info', async () => {
     const info = (await send('GET', '/v1/system/info')).json<{
-      sessions: { items: { id: string; status: string; wwebVersion: string | null }[] }
+      verifiedWwebBuild: string | null
+      sessions: {
+        items: {
+          id: string
+          status: string
+          wwebVersion: string | null
+          wwebBuildVerified: boolean | null
+        }[]
+      }
     }>()
 
-    expect(info.sessions.items).toContainEqual({ id, status: 'ready', wwebVersion: '2.3000.0' })
+    expect(info.verifiedWwebBuild).toBeNull()
+    expect(info.sessions.items).toContainEqual({
+      id,
+      status: 'ready',
+      wwebVersion: '2.3000.0',
+      wwebBuildVerified: null
+    })
   })
 
   describe('PATCH', () => {
