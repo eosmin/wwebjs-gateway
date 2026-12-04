@@ -58,3 +58,4 @@ The other options and why each was not chosen.
 | [0026](0026-spend-the-send-budgets-once-per-job.md) | A send spends the budgets of the policy once, not once per try |
 | [0027](0027-user-supplied-urls-and-media-before-production.md) | User-supplied URLs get a connection of their own, the private allowlists a maximum width, a PDF is a download |
 | [0028](0028-the-container-is-the-boundary-of-the-browser.md) | The container is the boundary of the browser |
+| [0029](0029-recover-unpublished-messages-a-page-at-a-time.md) | The unpublished messages are recovered a page at a time, and a chat's new messages wait behind them |

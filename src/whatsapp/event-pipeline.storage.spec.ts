@@ -44,7 +44,14 @@ describe('toNewStoredMessage', () => {
     const row = toNewStoredMessage('s1', noAck, true, true)
 
     expect(row.ack).toBeNull()
-    expect(toMessageDto({ dto: row.dto } as unknown as StoredMessage)).toEqual(noAck)
+    expect(toMessageDto({ dto: row.dto, ack: row.ack } as unknown as StoredMessage)).toEqual(noAck)
+  })
+
+  // The copy kept in `dto` is the one of the moment of the upsert; only the column follows the acks
+  it.each([3, -1, null])('reads the ack from its column (%s)', ack => {
+    const row = toNewStoredMessage('s1', dto, true, true)
+
+    expect(toMessageDto({ dto: row.dto, ack } as unknown as StoredMessage)?.ack).toBe(ack)
   })
 
   it('marks the messages of the session as outgoing and leaves the origin out when there is none', () => {
@@ -77,7 +84,8 @@ describe('toNewStoredMessage', () => {
 })
 
 describe('toMessageDto', () => {
-  const stored = (value: unknown): StoredMessage => ({ dto: value }) as unknown as StoredMessage
+  const stored = (value: unknown, ack: number | null = dto.ack): StoredMessage =>
+    ({ dto: value, ack }) as unknown as StoredMessage
 
   it('reads back what was stored', () => {
     const row = toNewStoredMessage('s1', dto, true, true)
