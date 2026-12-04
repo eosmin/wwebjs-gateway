@@ -32,6 +32,11 @@ export abstract class PolicyStateStore {
   abstract clearUnreachable(sessionId: string, chatId: string): Promise<boolean>
   // The chats flagged now, at most `limit`, the oldest flag first
   abstract listUnreachable(sessionId: string, limit: number): Promise<string[]>
+  // Remembers an incoming message the policy could not see, outside Postgres and without expiry.
+  // False when the session already holds `limit` of them; one it already holds always fits.
+  abstract holdOptOut(sessionId: string, member: string, limit: number): Promise<boolean>
+  abstract listHeldOptOuts(sessionId: string): Promise<string[]>
+  abstract releaseOptOuts(sessionId: string, members: string[]): Promise<void>
   // The session was deleted
   abstract delete(sessionId: string): Promise<void>
 }
@@ -69,6 +74,16 @@ return 0
 const CLEAR_SCRIPT = `
 redis.call('ZREM', KEYS[2], ARGV[1])
 return redis.call('DEL', KEYS[1])
+`
+
+const heldKey = (sessionId: string): string => `policy:held-optouts:${checked(sessionId)}`
+
+// KEYS[1] set; ARGV[1] member, ARGV[2] limit. Answers 0 when the set is full and lacks the member.
+const HOLD_SCRIPT = `
+if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 0
+  and redis.call('SCARD', KEYS[1]) >= tonumber(ARGV[2]) then return 0 end
+redis.call('SADD', KEYS[1], ARGV[1])
+return 1
 `
 
 @Injectable()
@@ -125,9 +140,33 @@ export class RedisPolicyStateStore extends PolicyStateStore {
     return this.redis.client.zrange(index, 0, String(limit - 1))
   }
 
+  async holdOptOut(sessionId: string, member: string, limit: number): Promise<boolean> {
+    // A disconnected client would keep the command in its offline queue: failing at once keeps the
+    // stream moving and the queue bounded
+    if (this.redis.client.status !== 'ready') throw new Error('redis is not connected')
+    const held = await this.redis.client.eval(
+      HOLD_SCRIPT,
+      1,
+      heldKey(sessionId),
+      member,
+      String(limit)
+    )
+    return held === 1
+  }
+
+  listHeldOptOuts(sessionId: string): Promise<string[]> {
+    return this.redis.client.smembers(heldKey(sessionId))
+  }
+
+  async releaseOptOuts(sessionId: string, members: string[]): Promise<void> {
+    for (let from = 0; from < members.length; from += INDEX_PAGE) {
+      await this.redis.client.srem(heldKey(sessionId), ...members.slice(from, from + INDEX_PAGE))
+    }
+  }
+
   async delete(sessionId: string): Promise<void> {
     const index = indexKey(sessionId)
-    await this.redis.client.del(stateKey(sessionId))
+    await this.redis.client.del(stateKey(sessionId), heldKey(sessionId))
     for (;;) {
       const chats = await this.redis.client.zrange(index, 0, String(INDEX_PAGE - 1))
       if (chats.length === 0) break

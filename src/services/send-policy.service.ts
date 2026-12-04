@@ -3,6 +3,7 @@ import { z } from 'zod'
 
 import { keyedDigest } from '../common/lib/crypto.js'
 import { KeyedLock } from '../common/lib/keyed-lock.js'
+import { LogThrottle } from '../common/lib/log-throttle.js'
 import { withTimeout } from '../common/lib/timeout.js'
 import { TokenBucket } from '../common/lib/token-bucket.js'
 import { APP_CONFIG } from '../config/config.module.js'
@@ -52,6 +53,13 @@ const OptOutEnvelope = z.looseObject({
   sendPolicy: z.looseObject({ optOutKeywords: z.array(z.string()).optional() }).optional()
 })
 
+// Incoming messages held for one session while the policy cannot see them; one more is refused
+const HELD_OPT_OUT_LIMIT = 10_000
+// No keyword is longer than this once normalized (SendPolicySettings allows 64 characters, and
+// lowercasing can at most double them)
+const HELD_TEXT_MAX_LENGTH = 128
+// A full room refuses every further message of an outage; it is logged once per this long
+const HELD_FULL_LOG_MS = 10_000
 // The settings of a session are read again after this long; a change through the API is applied at
 // once by `invalidateSettings`, and one made directly in the database within this time
 const SETTINGS_TTL_MS = 30_000
@@ -146,6 +154,18 @@ export interface PolicyUsage {
   buckets: Record<'perMinute' | 'perHour' | 'perDay', { available: number; limit: number }>
 }
 
+// What is remembered of a message the policy could not see: the chat and a keyed digest of the text
+const HeldOptOut = z.tuple([z.string(), z.string()])
+
+export class HeldOptOutLimit extends Error {
+  constructor() {
+    super('No room left to hold an incoming message for the send policy')
+    this.name = 'HeldOptOutLimit'
+  }
+}
+
+type DeferredOptOutListener = (sessionId: string, chatId: string) => void
+
 // The state or the settings of the session cannot be read right now
 export class PolicyUnavailable extends Error {
   constructor(what: string) {
@@ -176,6 +196,15 @@ function resolveLimits(config: AppConfig, settings: SendPolicySettings): Limits 
   }
 }
 
+function parseHeld(member: string): [string, string] | undefined {
+  try {
+    const parsed = HeldOptOut.safeParse(JSON.parse(member))
+    return parsed.success ? parsed.data : undefined
+  } catch {
+    return undefined
+  }
+}
+
 // Decides whether a message may go out, and when (TDD §6.8.1). `check` runs at enqueue and only
 // rejects; `admit` runs right before dispatch and also paces.
 //
@@ -199,7 +228,11 @@ export class SendPolicyService {
   private readonly settingsVersions = new Map<string, number>()
   private readonly listeners = new Set<ReachabilityListener>()
   private readonly decisionListeners = new Set<DecisionListener>()
+  private readonly deferredListeners = new Set<DeferredOptOutListener>()
+  // Held messages Redis did not take, until it does; lost with the process
+  private readonly unsaved = new Map<string, Set<string>>()
   private readonly digestSecret: string
+  private readonly heldFullLog = new LogThrottle(HELD_FULL_LOG_MS)
 
   constructor(
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -245,11 +278,16 @@ export class SendPolicyService {
   private async decide(intent: SendIntent): Promise<PolicyDecision> {
     if (intent.chatId.length > MAX_CHAT_ID_LENGTH) return INVALID_CHAT_ID
     const state = await this.tryState(intent.sessionId)
+    // A contact whose message the policy has not seen yet is on the list, if it asked to stop,
+    // before any rule reads it. Without the state nothing is allowed anyway, so a store that hangs
+    // is waited for once
+    const settled = state !== undefined && (await this.trySettle(intent))
     const context = await this.contextOf(intent, state)
     if (!context) return this.unavailable(intent, PolicyRule.SETTINGS_UNAVAILABLE)
     const rejected = this.rejection(context, intent, state)
     if (rejected) return rejected
-    if (!state) return this.unavailable(intent)
+    // Nothing is allowed while a message may be waiting to be compared with the keywords
+    if (!state || !settled) return this.unavailable(intent)
 
     const delays = this.delaysOf(context, intent, state)
     if (delays.length > 0) return this.waiting(intent, delays)
@@ -324,6 +362,153 @@ export class SendPolicyService {
     if (!keywords.includes(normalizeKeyword(text))) return false
     const { created } = await this.suppressions.add({ sessionId, chatId, reason: 'opt_out' })
     return created
+  }
+
+  // Remembers an incoming message `handleIncoming` could not take (the database is away), so no
+  // send to its chat is allowed before it was compared with the opt-out keywords. It reads nothing
+  // from the database: a message that cannot be a keyword the policy already knows is not kept,
+  // and of the others only the chat and a keyed digest of the text. Throws when there is no room.
+  async holdIncoming(sessionId: string, chatId: string, text: string): Promise<void> {
+    const normalized = normalizeKeyword(text)
+    if (normalized === '' || normalized.length > HELD_TEXT_MAX_LENGTH) return
+    if (chatId.length > MAX_CHAT_ID_LENGTH) return
+    const known = this.settings.get(sessionId)
+    // Older than they are kept, or changed since (`readAt` 0): the keywords may be others by now
+    const current = known && Date.now() - known.readAt < SETTINGS_TTL_MS
+    if (current && !known.limits.optOutKeywords.includes(normalized)) return
+    const member = JSON.stringify([chatId, this.keywordDigest(normalized)])
+    try {
+      const held = await this.io(
+        this.store.holdOptOut(sessionId, member, HELD_OPT_OUT_LIMIT),
+        'hold opt-out'
+      )
+      if (held) return
+    } catch {
+      const waiting = this.unsaved.get(sessionId) ?? new Set<string>()
+      if (waiting.has(member) || waiting.size < HELD_OPT_OUT_LIMIT) {
+        this.unsaved.set(sessionId, waiting.add(member))
+        return
+      }
+    }
+    if (this.heldFullLog.next()) {
+      this.logger.error(
+        `[${sessionId}] No room left to hold an incoming message: an opt-out may be lost`
+      )
+    }
+    throw new HeldOptOutLimit()
+  }
+
+  // Compares what is held with the opt-out keywords and puts the chats that match on the
+  // suppression list. Throws when it cannot finish; what it did not finish stays held.
+  settleHeld(sessionId: string): Promise<void> {
+    return this.lock.run(sessionId, () => this.settle(sessionId))
+  }
+
+  // A chat went on the suppression list because of a message `handleIncoming` had not seen (held,
+  // or stored and found at a dispatch): the moment `chat_suppressed` is published
+  onDeferredOptOut(listener: DeferredOptOutListener): () => void {
+    this.deferredListeners.add(listener)
+    return () => this.deferredListeners.delete(listener)
+  }
+
+  private async trySettle({ sessionId, chatId }: SendIntent): Promise<boolean> {
+    try {
+      await this.settle(sessionId)
+      await this.settleStored(sessionId, chatId)
+      return true
+    } catch (error) {
+      this.logger.warn(
+        `[${sessionId}] What the send policy holds cannot be checked (${kindOf(error)})`
+      )
+      return false
+    }
+  }
+
+  // Runs inside the lock of the session
+  private async settle(sessionId: string): Promise<void> {
+    await this.saveUnsaved(sessionId)
+    const saved = await this.io(this.store.listHeldOptOuts(sessionId), 'held opt-outs read')
+    const waiting = [...(this.unsaved.get(sessionId) ?? [])]
+    const members = [...new Set([...saved, ...waiting])]
+    if (members.length === 0) return
+    const keywords = await this.optOutKeywordsOf(sessionId)
+    const digests = new Set(keywords.map(keyword => this.keywordDigest(keyword)))
+    const chats = new Set<string>()
+    for (const member of members) {
+      const parsed = parseHeld(member)
+      if (parsed && digests.has(parsed[1])) chats.add(parsed[0])
+    }
+    for (const chatId of chats) await this.optOut(sessionId, chatId)
+    await this.io(this.store.releaseOptOuts(sessionId, members), 'held opt-outs release')
+    // Only what was compared: a message held meanwhile stays
+    const left = this.unsaved.get(sessionId)
+    for (const member of waiting) left?.delete(member)
+    if (left?.size === 0) this.unsaved.delete(sessionId)
+  }
+
+  // The stored messages of a chat the pipeline has not shown yet: it died before it could, or the
+  // policy failed. A match is done with; the rest is left for the pipeline. Inside the lock.
+  private async settleStored(sessionId: string, chatId: string): Promise<void> {
+    const rows = await this.db(
+      this.messages.listPolicyPending(sessionId, chatId),
+      'pending messages read'
+    )
+    if (rows.length === 0) return
+    const keywords = await this.optOutKeywordsOf(sessionId)
+    const matched = rows.filter(row =>
+      keywords.includes(normalizeKeyword(row.body ?? row.policyText ?? ''))
+    )
+    if (matched.length === 0) return
+    await this.optOut(sessionId, chatId)
+    await this.db(
+      this.messages.markPolicyHandled(
+        sessionId,
+        matched.map(row => row.id),
+        new Date()
+      ),
+      'pending messages mark'
+    )
+  }
+
+  private async optOut(sessionId: string, chatId: string): Promise<void> {
+    const { created } = await this.db(
+      this.suppressions.add({ sessionId, chatId, reason: 'opt_out' }),
+      'suppression write'
+    )
+    if (created) this.tellOptOut(sessionId, chatId)
+  }
+
+  // Moves to Redis what it did not take before, so a restart keeps it. What still fails stays.
+  private async saveUnsaved(sessionId: string): Promise<void> {
+    const waiting = this.unsaved.get(sessionId)
+    if (!waiting) return
+    for (const member of waiting) {
+      try {
+        const held = await this.io(
+          this.store.holdOptOut(sessionId, member, HELD_OPT_OUT_LIMIT),
+          'hold opt-out'
+        )
+        if (!held) return
+      } catch {
+        return
+      }
+      waiting.delete(member)
+    }
+    this.unsaved.delete(sessionId)
+  }
+
+  private tellOptOut(sessionId: string, chatId: string): void {
+    for (const listener of this.deferredListeners) {
+      try {
+        listener(sessionId, chatId)
+      } catch {
+        this.logger.warn(`[${sessionId}] An opt-out listener failed`)
+      }
+    }
+  }
+
+  private keywordDigest(normalized: string): string {
+    return keyedDigest(this.digestSecret, 'opt-out', normalized)
   }
 
   // Listens to chats becoming unreachable or reachable again
@@ -443,6 +628,7 @@ export class SendPolicyService {
     this.epochs.set(sessionId, (this.epochs.get(sessionId) ?? 0) + 1)
     this.states.delete(sessionId)
     this.settings.delete(sessionId)
+    this.unsaved.delete(sessionId)
   }
 
   // The limits of the session. A row that is missing or whose settings are invalid never loosens

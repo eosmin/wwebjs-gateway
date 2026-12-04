@@ -155,6 +155,66 @@ describe('Postgres outage under the pipelines (chaos)', () => {
     expect(handled().filter(id => id === kept)).toHaveLength(1)
   }, 180_000)
 
+  const optOut = (chatId: string): void => {
+    gateway.client().emit({
+      event: 'message',
+      data: buildMessageDto({
+        id: `stop-${randomUUID()}`,
+        chatId,
+        from: chatId,
+        fromMe: false,
+        body: 'STOP',
+        sentAt: new Date().toISOString(),
+        receivedAt: new Date().toISOString()
+      })
+    })
+  }
+
+  // A send accepted before the outage, to a contact who asks to stop during it, and a restart in
+  // the middle: nothing of it may leave, and the contact is on the list once the database is back
+  it('never sends to a contact who asked to stop while Postgres was down', async () => {
+    const peer = '5215500000001'
+    const chatId = `${peer}@c.us`
+    const queued = `optout-${randomUUID()}`
+    const path = `/v1/sessions/${gateway.sessionId}`
+    expect(
+      (await gateway.call('PUT', `${path}/send-policy`, { optOutKeywords: ['stop'] })).statusCode
+    ).toBe(200)
+    const send = (body: string): ReturnType<ChaosGateway['call']> =>
+      gateway.call('POST', `${path}/messages?wait=false`, { to: peer, type: 'text', body })
+    // The first one starts the per-chat interval, so the second waits for its turn
+    expect((await send(`first-${randomUUID()}`)).statusCode).toBe(202)
+    expect((await send(queued)).statusCode).toBe(202)
+    const left = (): number =>
+      gateway
+        .client()
+        .callsOf('sendMessage')
+        .filter(sent => JSON.stringify(sent.args).includes(queued)).length
+
+    await postgres.stop()
+    try {
+      optOut(chatId)
+      await wait(OUTAGE_MS)
+      expect(left()).toBe(0)
+      await gateway.close()
+    } finally {
+      await postgres.start()
+    }
+    gateway = await bootGateway(
+      { DATABASE_URL: postgres.url, REDIS_URL: redis.url },
+      GATEWAY_ENV,
+      gateway.sessionId
+    )
+
+    await eventually(
+      async () => (await gateway.call('GET', `${path}/suppressions`)).body.includes(chatId),
+      { what: 'the contact on the suppression list' }
+    )
+    await wait(OUTAGE_MS)
+    expect(left()).toBe(0)
+    expect((await send(`after-${randomUUID()}`)).statusCode).toBe(422)
+  }, 180_000)
+
   it('holds a send that waits for its turn while Postgres is down, and sends it once after', async () => {
     const sentTimes = (body: string): number =>
       gateway

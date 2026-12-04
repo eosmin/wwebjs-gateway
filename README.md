@@ -163,6 +163,7 @@ internal link is broken or when a guide is missing from this list.
 - [ADR 0021](docs/adr/0021-private-webhook-targets-need-an-allowlist.md): private webhook targets are refused, and production reaches them only through an allowlist.
 - [ADR 0022](docs/adr/0022-watchdog-debounces-blocking-states.md): the watchdog needs two reads before it fails a session.
 - [ADR 0023](docs/adr/0023-hold-events-whose-webhooks-cannot-be-read.md): an event whose webhooks cannot be read is held in Redis.
+- [ADR 0024](docs/adr/0024-hold-incoming-messages-the-policy-cannot-see.md): an incoming message the send policy cannot see is held in Redis
 
 ## Repository settings
 

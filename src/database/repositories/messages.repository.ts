@@ -125,9 +125,10 @@ export class MessagesRepository {
 
   // Incoming messages the send policy has not seen yet (the process died or the policy failed
   // after they were stored), oldest first so an opt-out and what follows it keep their order
-  listPolicyPending(sessionId: string): Promise<StoredMessage[]> {
+  // `chatId` narrows it to one chat.
+  listPolicyPending(sessionId: string, chatId?: string): Promise<StoredMessage[]> {
     return this.prisma.storedMessage.findMany({
-      where: { sessionId, direction: 'in', policyHandledAt: null },
+      where: { sessionId, chatId, direction: 'in', policyHandledAt: null },
       orderBy: [{ sentAt: 'asc' }, { receivedAt: 'asc' }]
     })
   }

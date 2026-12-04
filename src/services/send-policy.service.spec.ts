@@ -38,6 +38,8 @@ interface World {
   missing: boolean
   // The next reads of the database fail
   databaseDown: boolean
+  // Stored incoming messages the policy has not seen yet
+  pending: { id: string; chatId: string; body: string | null; policyText: string | null }[]
   // The next reads of the database never answer
   databaseHangs: boolean
   heldSessionReads: Promise<void>[]
@@ -54,10 +56,20 @@ function setup(env: Record<string, string> = {}) {
     suppressionAdds: [],
     missing: false,
     databaseDown: false,
+    pending: [],
     databaseHangs: false,
     heldSessionReads: []
   }
   const messages = {
+    listPolicyPending: jest.fn((_s: string, chatId: string) =>
+      world.databaseDown
+        ? Promise.reject(new Error('database down'))
+        : Promise.resolve(world.pending.filter(row => row.chatId === chatId))
+    ),
+    markPolicyHandled: jest.fn((_s: string, ids: string[], _at: Date) => {
+      world.pending = world.pending.filter(row => !ids.includes(row.id))
+      return Promise.resolve(ids.length)
+    }),
     lastIncomingAt: jest.fn((_s: string, chatId: string) =>
       Promise.resolve(
         world.incoming.has(chatId) ? world.incoming.get(chatId) : world.incomingDefault
@@ -1230,6 +1242,250 @@ describe('SendPolicyService', () => {
       world.databaseHangs = false
 
       expect(await policy.admit(intent())).toEqual(ALLOW)
+    })
+  })
+
+  describe('a message that could not be stored', () => {
+    const KEYWORDS = { sendPolicy: { optOutKeywords: ['stop'] } }
+
+    // The database goes away before anything about the session was read, as after a restart
+    function outage(env: Record<string, string> = {}) {
+      const made = setup(env)
+      made.world.settings = KEYWORDS
+      made.world.databaseDown = true
+      return made
+    }
+
+    it('rejects the next send of a contact who asked to stop during an outage', async () => {
+      const { policy, world, suppressions } = outage()
+
+      await policy.holdIncoming('s1', 'a@c.us', ' STOP ')
+      expect(await policy.admit(intent())).toEqual(delay(5000, 'state_unavailable'))
+      world.databaseDown = false
+
+      expect(await policy.admit(intent())).toEqual(reject('RECIPIENT_SUPPRESSED', 'suppressed'))
+      expect(suppressions.add).toHaveBeenCalledWith({
+        sessionId: 's1',
+        chatId: 'a@c.us',
+        reason: 'opt_out'
+      })
+    })
+
+    it('still has it after a restart in the middle of the outage', async () => {
+      const { policy, build, world } = outage()
+      await policy.holdIncoming('s1', 'a@c.us', 'stop')
+
+      const restarted = build()
+      world.databaseDown = false
+
+      expect(await restarted.admit(intent())).toEqual(reject('RECIPIENT_SUPPRESSED', 'suppressed'))
+    })
+
+    it('never suppresses a contact whose text is no keyword', async () => {
+      const { policy, world, suppressions, store } = outage()
+
+      await policy.holdIncoming('s1', 'a@c.us', 'please do not stop')
+      world.databaseDown = false
+
+      expect(await policy.admit(intent())).toEqual(ALLOW)
+      expect(suppressions.add).not.toHaveBeenCalled()
+      expect(await store.listHeldOptOuts('s1')).toEqual([])
+    })
+
+    it('keeps a digest, never the text', async () => {
+      const { policy, store } = outage()
+
+      await policy.holdIncoming('s1', 'a@c.us', 'my private words')
+
+      const [member] = await store.listHeldOptOuts('s1')
+      expect(member).toContain('a@c.us')
+      expect(member).not.toContain('private')
+    })
+
+    it('holds only keywords when the keywords of the session are already known', async () => {
+      const { policy, world, store } = setup()
+      world.settings = KEYWORDS
+      await policy.effective('s1')
+      world.databaseDown = true
+
+      await policy.holdIncoming('s1', 'a@c.us', 'hola')
+      expect(await store.listHeldOptOuts('s1')).toEqual([])
+      await policy.holdIncoming('s1', 'a@c.us', 'stop')
+      expect(await store.listHeldOptOuts('s1')).toHaveLength(1)
+    })
+
+    it('does not trust keywords that were changed and not read again', async () => {
+      const { policy, world, store } = setup()
+      await policy.effective('s1')
+      world.settings = KEYWORDS
+      policy.invalidateSettings('s1')
+      world.databaseDown = true
+
+      await policy.holdIncoming('s1', 'a@c.us', 'stop')
+
+      expect(await store.listHeldOptOuts('s1')).toHaveLength(1)
+    })
+
+    it('does not trust keywords older than the settings are kept', async () => {
+      const { policy, world, store } = setup()
+      await policy.effective('s1')
+      world.databaseDown = true
+      jest.setSystemTime(NOW.getTime() + 31_000)
+
+      await policy.holdIncoming('s1', 'a@c.us', 'baja')
+
+      expect(await store.listHeldOptOuts('s1')).toHaveLength(1)
+      jest.setSystemTime(NOW.getTime())
+    })
+
+    it('logs a full room once, not once per message', async () => {
+      const { policy, store } = outage()
+      store.heldLimit = 0
+      const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined)
+
+      await expect(policy.holdIncoming('s1', 'a@c.us', 'stop')).rejects.toThrow()
+      await expect(policy.holdIncoming('s1', 'b@c.us', 'stop')).rejects.toThrow()
+
+      expect(error).toHaveBeenCalledTimes(1)
+      error.mockRestore()
+    })
+
+    it('holds nothing for a text longer than any keyword', async () => {
+      const { policy, store } = outage()
+
+      await policy.holdIncoming('s1', 'a@c.us', 'x'.repeat(129))
+      await policy.holdIncoming('s1', 'a@c.us', '   ')
+
+      expect(await store.listHeldOptOuts('s1')).toEqual([])
+    })
+
+    it('keeps it in memory while Redis is down too, and saves it once Redis is back', async () => {
+      const { policy, world, store } = outage()
+      store.failing = true
+      await policy.holdIncoming('s1', 'a@c.us', 'stop')
+      store.failing = false
+
+      await expect(policy.settleHeld('s1')).rejects.toThrow()
+      expect(await store.listHeldOptOuts('s1')).toHaveLength(1)
+
+      world.databaseDown = false
+      expect(await policy.admit(intent())).toEqual(reject('RECIPIENT_SUPPRESSED', 'suppressed'))
+    })
+
+    it('does not allow a send while the held messages cannot be read', async () => {
+      const { policy, store } = setup()
+      await policy.admit(intent())
+      jest.spyOn(store, 'listHeldOptOuts').mockRejectedValue(new Error('redis down'))
+
+      expect(await policy.admit(intent())).toEqual(delay(5000, 'state_unavailable'))
+    })
+
+    it('does not allow a send while a held message cannot be compared, even with the rest readable', async () => {
+      const { policy, world, suppressions } = outage()
+      await policy.holdIncoming('s1', 'a@c.us', 'stop')
+      world.databaseDown = false
+      suppressions.add.mockRejectedValue(new Error('database down'))
+
+      expect(await policy.admit(intent({ chatId: 'b@c.us' }))).toEqual(
+        delay(5000, 'state_unavailable')
+      )
+    })
+
+    it('throws when there is no room left, and keeps what it already holds', async () => {
+      const { policy, store } = outage()
+      store.heldLimit = 1
+      const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined)
+      await policy.holdIncoming('s1', 'a@c.us', 'stop')
+      await policy.holdIncoming('s1', 'a@c.us', 'stop')
+
+      await expect(policy.holdIncoming('s1', 'b@c.us', 'stop')).rejects.toThrow()
+      expect(await store.listHeldOptOuts('s1')).toHaveLength(1)
+      error.mockRestore()
+    })
+
+    it('tells once about each chat it puts on the list', async () => {
+      const { policy, world } = outage()
+      const told: string[] = []
+      policy.onDeferredOptOut((sessionId, chatId) => told.push(`${sessionId}:${chatId}`))
+      await policy.holdIncoming('s1', 'a@c.us', 'stop')
+      await policy.holdIncoming('s1', 'a@c.us', 'STOP')
+      world.databaseDown = false
+
+      await policy.settleHeld('s1')
+      await policy.settleHeld('s1')
+
+      expect(told).toEqual(['s1:a@c.us'])
+    })
+
+    it('keeps what it holds when the chat cannot be put on the list', async () => {
+      const { policy, world, suppressions, store } = outage()
+      await policy.holdIncoming('s1', 'a@c.us', 'stop')
+      world.databaseDown = false
+      suppressions.add.mockRejectedValueOnce(new Error('database down'))
+
+      await expect(policy.settleHeld('s1')).rejects.toThrow()
+      expect(await store.listHeldOptOuts('s1')).toHaveLength(1)
+    })
+
+    it('forgets what it holds with the session', async () => {
+      const { policy, store } = outage()
+      await policy.holdIncoming('s1', 'a@c.us', 'stop')
+      store.failing = true
+      await policy.holdIncoming('s1', 'b@c.us', 'stop')
+      store.failing = false
+
+      await policy.forget('s1')
+
+      expect(await store.listHeldOptOuts('s1')).toEqual([])
+      await expect(policy.settleHeld('s1')).resolves.toBeUndefined()
+    })
+  })
+
+  describe('a stored message the policy has not seen', () => {
+    const row = (id: string, body: string | null, policyText: string | null = null) => ({
+      id,
+      chatId: 'a@c.us',
+      body,
+      policyText
+    })
+
+    function pending(...rows: ReturnType<typeof row>[]) {
+      const made = setup()
+      made.world.settings = { sendPolicy: { optOutKeywords: ['stop'] } }
+      made.world.pending = rows
+      return made
+    }
+
+    it('is compared before a send to its chat, even after a restart that held nothing', async () => {
+      const { policy, world } = pending(row('1', 'hola'), row('2', 'Stop'))
+      const told: string[] = []
+      policy.onDeferredOptOut((_sessionId, chatId) => told.push(chatId))
+
+      expect(await policy.admit(intent())).toEqual(reject('RECIPIENT_SUPPRESSED', 'suppressed'))
+      expect(told).toEqual(['a@c.us'])
+      // The match is done with; the rest is left for the pipeline
+      expect(world.pending.map(left => left.id)).toEqual(['1'])
+    })
+
+    it('is compared by the text kept for the policy when bodies are not stored', async () => {
+      const { policy } = pending(row('1', null, 'stop'))
+
+      expect(await policy.admit(intent())).toEqual(reject('RECIPIENT_SUPPRESSED', 'suppressed'))
+    })
+
+    it('does not stop a send when its text is no keyword', async () => {
+      const { policy, suppressions } = pending(row('1', 'please do not stop'))
+
+      expect(await policy.admit(intent())).toEqual(ALLOW)
+      expect(suppressions.add).not.toHaveBeenCalled()
+    })
+
+    it('delays the send while it cannot be put on the list', async () => {
+      const { policy, world, suppressions } = pending(row('1', 'stop'))
+      suppressions.add.mockRejectedValue(new Error('database down'))
+
+      expect(await policy.admit(intent())).toEqual(delay(5000, 'state_unavailable'))
+      expect(world.pending).toHaveLength(1)
     })
   })
 

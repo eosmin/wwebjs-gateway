@@ -131,6 +131,8 @@ interface Env {
   unclaim: jest.Mock<Promise<void>, [string]>
   noteIncoming: jest.Mock<void, [Date]>
   handleIncoming: jest.Mock<Promise<boolean>, [string, string]>
+  holdIncoming: jest.Mock<Promise<void>, [string, string]>
+  settleHeld: jest.Mock<Promise<void>, []>
 }
 
 // The database and Redis (the dedupe keys and the seq counter) outlive a pipeline, as they outlive
@@ -150,6 +152,8 @@ function environment(previous?: Env): Env {
     claim: jest.fn(key => Promise.resolve(!seen.has(key) && Boolean(seen.add(key)))),
     noteIncoming: jest.fn<void, [Date]>(),
     handleIncoming: jest.fn((_chatId: string, _text: string) => Promise.resolve(false)),
+    holdIncoming: jest.fn((_chatId: string, _text: string) => Promise.resolve()),
+    settleHeld: jest.fn(() => Promise.resolve()),
     unclaim: jest.fn((key: string) => {
       seen.delete(key)
       return Promise.resolve()
@@ -172,6 +176,8 @@ function start(env: Env, options: Partial<SessionPipelineOptions> = {}): Session
       unclaim: key => env.unclaim(key),
       noteIncoming: at => env.noteIncoming(at),
       handleIncoming: (chatId, text) => env.handleIncoming(chatId, text),
+      holdIncoming: (chatId, text) => env.holdIncoming(chatId, text),
+      settleHeld: () => env.settleHeld(),
       metrics: env.metrics.metrics
     }
   )
@@ -1803,6 +1809,124 @@ describe('SessionEventPipeline send policy', () => {
 
     // 5 s then 10 s: the second wait is not over yet
     expect(env.handleIncoming).toHaveBeenCalledTimes(2)
+  })
+
+  it('holds a message it cannot store for the policy, before publishing it', async () => {
+    const env = environment()
+    env.messages.failUpsert = true
+    const order: string[] = []
+    env.holdIncoming.mockImplementation(() => {
+      order.push(`held after ${names(env).length} events`)
+      return Promise.resolve()
+    })
+    open(env)
+
+    env.client.emit(message(incoming('a', 1, { body: 'stop' })))
+    await advance(0)
+
+    expect(env.holdIncoming).toHaveBeenCalledWith(CHAT, 'stop')
+    expect(order).toEqual(['held after 0 events'])
+    expect(names(env)).toEqual(['message:a'])
+  })
+
+  it('holds a message the reconciliation found and could not store', async () => {
+    const env = environment()
+    env.messages.failUpsert = true
+    const pipeline = open(env)
+
+    await pipeline.reconcile([incoming('a', 1, { body: 'stop' })])
+
+    expect(env.holdIncoming).toHaveBeenCalledWith(CHAT, 'stop')
+  })
+
+  it('holds nothing of our own messages', async () => {
+    const env = environment()
+    env.messages.failUpsert = true
+    open(env)
+
+    env.client.emit(message(incoming('a', 1, { fromMe: true })))
+    await advance(0)
+
+    expect(env.holdIncoming).not.toHaveBeenCalled()
+  })
+
+  it('shows the policy what it holds until it answers', async () => {
+    const env = environment()
+    env.messages.failUpsert = true
+    env.settleHeld.mockRejectedValueOnce(new Error('db down'))
+    open(env)
+
+    env.client.emit(message(incoming('a', 1)))
+    await advance(0)
+    expect(env.settleHeld).not.toHaveBeenCalled()
+    await advance(OPTIONS.replayDelayMs)
+    expect(env.settleHeld).toHaveBeenCalledTimes(1)
+    await advance(OPTIONS.replayDelayMs * 2)
+
+    expect(env.settleHeld).toHaveBeenCalledTimes(2)
+  })
+
+  it('settles what an earlier process held when the session is ready', async () => {
+    const env = environment()
+    open(env)
+
+    env.client.emit({ event: 'ready', data: {} })
+    await advance(0)
+
+    expect(env.settleHeld).toHaveBeenCalledTimes(1)
+  })
+
+  it('still publishes a message it can neither store nor hold, and counts both', async () => {
+    const env = environment()
+    env.messages.failUpsert = true
+    env.holdIncoming.mockRejectedValue(new Error('full'))
+    open(env)
+
+    env.client.emit(message(incoming('a', 1)))
+    await advance(0)
+
+    expect(names(env)).toEqual(['message:a'])
+    expect(await countOf(env, 'policy')).toBe(1)
+  })
+
+  it('does the rest of the retry while what is held cannot be settled', async () => {
+    const env = environment()
+    env.handleIncoming.mockRejectedValueOnce(new Error('down'))
+    env.settleHeld.mockRejectedValue(new Error('down'))
+    open(env)
+
+    env.client.emit(message(incoming('a', 1)))
+    await advance(0)
+    await advance(OPTIONS.replayDelayMs)
+
+    expect(env.messages.rows.get('a')?.policyHandledAt).not.toBeNull()
+  })
+
+  it('backs off while what is held cannot be settled', async () => {
+    const env = environment()
+    env.messages.failUpsert = true
+    env.settleHeld.mockRejectedValue(new Error('down'))
+    open(env)
+
+    env.client.emit(message(incoming('a', 1)))
+    await advance(0)
+    await advance(OPTIONS.replayDelayMs)
+    await advance(OPTIONS.replayDelayMs)
+
+    // 5 s then 10 s: the second wait is not over yet
+    expect(env.settleHeld).toHaveBeenCalledTimes(1)
+  })
+
+  it('announces a chat suppressed elsewhere, and retries until it is published', async () => {
+    const env = environment()
+    env.nextSeq.mockRejectedValueOnce(new Error('redis down'))
+    const pipeline = open(env)
+
+    await pipeline.announceSuppressed(CHAT)
+    expect(names(env)).toEqual([])
+    await advance(OPTIONS.replayDelayMs)
+
+    expect(names(env)).toEqual(['chat_suppressed:'])
   })
 
   it('stops retrying when it is closed', async () => {

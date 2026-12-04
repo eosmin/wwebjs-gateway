@@ -10,7 +10,7 @@ import type { RedisService } from '../infra/redis/redis.service.js'
 import type { EventEnvelope } from '../types/events.js'
 
 import { EventBusService } from './event-bus.service.js'
-import { EventPipelineService } from './event-pipeline.service.js'
+import { EventPipelineService, type IncomingPolicyHook } from './event-pipeline.service.js'
 
 const SESSION = 'support-line'
 const NOW = new Date('2026-10-27T12:00:00.000Z')
@@ -83,6 +83,12 @@ beforeEach(() => {
 afterEach(() => {
   jest.useRealTimers()
   jest.restoreAllMocks()
+})
+
+const policyOf = (handle: IncomingPolicyHook['handle']) => ({
+  handle,
+  hold: jest.fn(() => Promise.resolve()),
+  settle: jest.fn(() => Promise.resolve())
 })
 
 describe('EventPipelineService', () => {
@@ -303,13 +309,46 @@ describe('EventPipelineService', () => {
     expect(second.listenerCount).toBe(1)
   })
 
+  it('holds and settles through the registered policy for a message it cannot store', async () => {
+    const { service, messages } = build()
+    const policy = policyOf(() => Promise.resolve(false))
+    messages.upsert.mockRejectedValue(new Error('db down'))
+    const client = new FakeWhatsAppClient(SESSION)
+    service.setIncomingPolicy(policy)
+
+    await service.open(SESSION, client, { orderingEnabled: true })
+    client.emit({
+      event: 'message',
+      data: buildMessageDto({ id: 'a', fromMe: false, body: 'stop', chatId: 'c@c.us' })
+    })
+    client.emit({ event: 'ready', data: {} })
+    await flush()
+
+    expect(policy.hold).toHaveBeenCalledWith(SESSION, 'c@c.us', 'stop')
+    expect(policy.settle).toHaveBeenCalledWith(SESSION)
+  })
+
+  it('publishes chat_suppressed for a session, open or not', async () => {
+    const { service, published } = build()
+
+    await service.announceSuppressed(SESSION, 'c@c.us')
+    await service.open(SESSION, new FakeWhatsAppClient(SESSION), { orderingEnabled: true })
+    await service.announceSuppressed(SESSION, 'd@c.us')
+
+    expect(published.map(envelope => envelope.data)).toEqual([
+      { chatId: 'c@c.us', reason: 'opt_out' },
+      { chatId: 'd@c.us', reason: 'opt_out' }
+    ])
+  })
+
   it('hands the registered send policy the incoming messages of a session opened afterwards', async () => {
     const { service, published, messages } = build()
     const hook = jest.fn((_sessionId: string, _chatId: string, _text: string) =>
       Promise.resolve(true)
     )
+    const policy = policyOf(hook)
     const client = new FakeWhatsAppClient(SESSION)
-    service.setIncomingPolicy(hook)
+    service.setIncomingPolicy(policy)
 
     await service.open(SESSION, client, { orderingEnabled: true })
     client.emit({
@@ -326,10 +365,11 @@ describe('EventPipelineService', () => {
   it('uses a policy registered after the session opened', async () => {
     const { service } = build()
     const hook = jest.fn((_s: string, _c: string, _t: string) => Promise.resolve(false))
+    const policy = policyOf(hook)
     const client = new FakeWhatsAppClient(SESSION)
 
     await service.open(SESSION, client, { orderingEnabled: true })
-    service.setIncomingPolicy(hook)
+    service.setIncomingPolicy(policy)
     client.emit({ event: 'message', data: buildMessageDto({ id: 'a', fromMe: false }) })
     await flush()
 
@@ -339,8 +379,9 @@ describe('EventPipelineService', () => {
   it('stops handing messages to a policy that was removed', async () => {
     const { service, messages } = build()
     const hook = jest.fn((_s: string, _c: string, _t: string) => Promise.resolve(false))
+    const policy = policyOf(hook)
     const client = new FakeWhatsAppClient(SESSION)
-    service.setIncomingPolicy(hook)()
+    service.setIncomingPolicy(policy)()
 
     await service.open(SESSION, client, { orderingEnabled: true })
     client.emit({ event: 'message', data: buildMessageDto({ id: 'a', fromMe: false }) })

@@ -105,6 +105,21 @@ describe('send policy (integration)', () => {
       expect(await redis.client.ttl(`policy:state:${sessionId}`)).toBeGreaterThan(0)
     })
 
+    it('holds opt-outs without expiry, up to the limit, until they are released', async () => {
+      const sessionId = await newSession('held')
+
+      expect(await store.holdOptOut(sessionId, 'one', 2)).toBe(true)
+      expect(await store.holdOptOut(sessionId, 'two', 2)).toBe(true)
+      expect(await store.holdOptOut(sessionId, 'two', 2)).toBe(true)
+      expect(await store.holdOptOut(sessionId, 'three', 2)).toBe(false)
+      expect(await redis.client.ttl(`policy:held-optouts:${sessionId}`)).toBe(-1)
+      await store.releaseOptOuts(sessionId, ['one'])
+      expect(await store.listHeldOptOuts(sessionId)).toEqual(['two'])
+      await store.delete(sessionId)
+
+      expect(await store.listHeldOptOuts(sessionId)).toEqual([])
+    })
+
     it('answers null for a session with nothing saved', async () => {
       expect(await store.load(`pol-none-${runId}`)).toBeNull()
     })

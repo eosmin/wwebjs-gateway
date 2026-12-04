@@ -7,6 +7,9 @@ export class FakePolicyStateStore extends PolicyStateStore {
   readonly states = new Map<string, string>()
   readonly flags = new Set<string>()
   failing = false
+  // Lowers the room for held opt-outs, to fill it in a test
+  heldLimit: number | undefined
+  private readonly held = new Map<string, Set<string>>()
   // Every call waits forever, as a Redis client does while the server is down
   hanging = false
   private readonly heldLoads: Promise<void>[] = []
@@ -87,11 +90,31 @@ export class FakePolicyStateStore extends PolicyStateStore {
     )
   }
 
+  holdOptOut(sessionId: string, member: string, limit: number): Promise<boolean> {
+    return this.run(() => {
+      const members = this.held.get(sessionId) ?? new Set<string>()
+      if (!members.has(member) && members.size >= (this.heldLimit ?? limit)) return false
+      this.held.set(sessionId, members.add(member))
+      return true
+    })
+  }
+
+  listHeldOptOuts(sessionId: string): Promise<string[]> {
+    return this.run(() => [...(this.held.get(sessionId) ?? [])])
+  }
+
+  releaseOptOuts(sessionId: string, members: string[]): Promise<void> {
+    return this.run(() => {
+      for (const member of members) this.held.get(sessionId)?.delete(member)
+    })
+  }
+
   delete(sessionId: string): Promise<void> {
     const held = this.heldDeletes.shift()
     return (held ?? Promise.resolve()).then(() =>
       this.run(() => {
         this.states.delete(sessionId)
+        this.held.delete(sessionId)
         for (const key of this.flags) if (key.startsWith(`${sessionId}:`)) this.flags.delete(key)
       })
     )
