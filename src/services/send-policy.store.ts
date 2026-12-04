@@ -20,6 +20,8 @@ export class UnreadablePolicyState extends Error {
   }
 }
 
+export type HoldResult = 'added' | 'present' | 'full'
+
 // Where the send policy keeps what it spent, so a restart does not hand out the budgets again. An
 // abstract class so Nest can inject it and the unit tests can bring their own.
 export abstract class PolicyStateStore {
@@ -33,8 +35,8 @@ export abstract class PolicyStateStore {
   // The chats flagged now, at most `limit`, the oldest flag first
   abstract listUnreachable(sessionId: string, limit: number): Promise<string[]>
   // Remembers an incoming message the policy could not see, outside Postgres and without expiry.
-  // False when the session already holds `limit` of them; one it already holds always fits.
-  abstract holdOptOut(sessionId: string, member: string, limit: number): Promise<boolean>
+  // `full` when the session already holds `limit` of them; one it already holds always fits.
+  abstract holdOptOut(sessionId: string, member: string, limit: number): Promise<HoldResult>
   abstract listHeldOptOuts(sessionId: string): Promise<string[]>
   abstract releaseOptOuts(sessionId: string, members: string[]): Promise<void>
   // The session was deleted
@@ -45,17 +47,18 @@ export abstract class PolicyStateStore {
 // key and into a SCAN pattern, where `*`, `?`, `[` and `:` mean something.
 const SESSION_ID = /^[-_\w]{1,64}$/
 
-function checked(sessionId: string): string {
+export function checkSessionId(sessionId: string): string {
   if (!SESSION_ID.test(sessionId)) throw new RangeError('Not a valid session id')
   return sessionId
 }
 
-const stateKey = (sessionId: string): string => `policy:state:${checked(sessionId)}`
+const stateKey = (sessionId: string): string => `policy:state:${checkSessionId(sessionId)}`
 const flagKey = (sessionId: string, chatId: string): string =>
-  `policy:unreachable:${checked(sessionId)}:${chatId}`
+  `policy:unreachable:${checkSessionId(sessionId)}:${chatId}`
 // The chats flagged in one session, scored by when their flag lapses: listing and deleting read
 // this set instead of walking the keyspace of the (shared) Redis
-const indexKey = (sessionId: string): string => `policy:unreachable-index:${checked(sessionId)}`
+const indexKey = (sessionId: string): string =>
+  `policy:unreachable-index:${checkSessionId(sessionId)}`
 
 // KEYS[1] flag, KEYS[2] index; ARGV[1] ttl seconds, ARGV[2] chat id. Flag and index entry change
 // together. The score is when the flag lapses by the clock of Redis (its time plus the TTL the flag
@@ -76,14 +79,15 @@ redis.call('ZREM', KEYS[2], ARGV[1])
 return redis.call('DEL', KEYS[1])
 `
 
-const heldKey = (sessionId: string): string => `policy:held-optouts:${checked(sessionId)}`
+const heldKey = (sessionId: string): string => `policy:held-optouts:${checkSessionId(sessionId)}`
 
-// KEYS[1] set; ARGV[1] member, ARGV[2] limit. Answers 0 when the set is full and lacks the member.
+// KEYS[1] set; ARGV[1] member, ARGV[2] limit. Answers 2 when added, 1 when it was there, and 0 when
+// the set is full and lacks the member.
 const HOLD_SCRIPT = `
-if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 0
-  and redis.call('SCARD', KEYS[1]) >= tonumber(ARGV[2]) then return 0 end
+if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 1 then return 1 end
+if redis.call('SCARD', KEYS[1]) >= tonumber(ARGV[2]) then return 0 end
 redis.call('SADD', KEYS[1], ARGV[1])
-return 1
+return 2
 `
 
 @Injectable()
@@ -140,10 +144,8 @@ export class RedisPolicyStateStore extends PolicyStateStore {
     return this.redis.client.zrange(index, 0, String(limit - 1))
   }
 
-  async holdOptOut(sessionId: string, member: string, limit: number): Promise<boolean> {
-    // A disconnected client would keep the command in its offline queue: failing at once keeps the
-    // stream moving and the queue bounded
-    if (this.redis.client.status !== 'ready') throw new Error('redis is not connected')
+  async holdOptOut(sessionId: string, member: string, limit: number): Promise<HoldResult> {
+    this.requireConnection()
     const held = await this.redis.client.eval(
       HOLD_SCRIPT,
       1,
@@ -151,7 +153,8 @@ export class RedisPolicyStateStore extends PolicyStateStore {
       member,
       String(limit)
     )
-    return held === 1
+    if (held === 2) return 'added'
+    return held === 1 ? 'present' : 'full'
   }
 
   listHeldOptOuts(sessionId: string): Promise<string[]> {
@@ -159,9 +162,16 @@ export class RedisPolicyStateStore extends PolicyStateStore {
   }
 
   async releaseOptOuts(sessionId: string, members: string[]): Promise<void> {
+    this.requireConnection()
     for (let from = 0; from < members.length; from += INDEX_PAGE) {
       await this.redis.client.srem(heldKey(sessionId), ...members.slice(from, from + INDEX_PAGE))
     }
+  }
+
+  // A disconnected client would keep the command of a held message in its offline queue: failing at
+  // once keeps the stream moving and the queue bounded
+  private requireConnection(): void {
+    if (this.redis.client.status !== 'ready') throw new Error('redis is not connected')
   }
 
   async delete(sessionId: string): Promise<void> {

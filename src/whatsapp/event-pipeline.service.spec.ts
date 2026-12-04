@@ -93,7 +93,7 @@ afterEach(() => {
 
 const policyOf = (handle: IncomingPolicyHook['handle']) => ({
   handle,
-  hold: jest.fn(() => Promise.resolve()),
+  hold: jest.fn(() => Promise.resolve(undefined)),
   settle: jest.fn(() => Promise.resolve())
 })
 
@@ -786,6 +786,7 @@ describe('EventPipelineService reconcile', () => {
   it('skips a message the pipeline already saw', async () => {
     const { service, published, redis, messages } = build()
     redis.set.mockResolvedValueOnce(null)
+    messages.findById.mockResolvedValueOnce({ id: 'a' })
     await service.open(SESSION, new FakeWhatsAppClient(SESSION), { orderingEnabled: true })
 
     const count = await service.reconcile(SESSION, [missed('a', '2026-10-27T11:00:01.000Z')])

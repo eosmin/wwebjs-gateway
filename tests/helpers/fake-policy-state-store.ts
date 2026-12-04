@@ -1,5 +1,9 @@
 import { PolicyState } from '../../src/services/send-policy.state.js'
-import { PolicyStateStore, UnreadablePolicyState } from '../../src/services/send-policy.store.js'
+import {
+  PolicyStateStore,
+  UnreadablePolicyState,
+  type HoldResult
+} from '../../src/services/send-policy.store.js'
 
 // An in-memory PolicyStateStore for the unit tests. It keeps JSON text, as Redis does, so a state
 // that does not survive serialization fails the test. `failing` makes every call fail.
@@ -93,12 +97,13 @@ export class FakePolicyStateStore extends PolicyStateStore {
     )
   }
 
-  holdOptOut(sessionId: string, member: string, limit: number): Promise<boolean> {
+  holdOptOut(sessionId: string, member: string, limit: number): Promise<HoldResult> {
     return this.run(() => {
       const members = this.held.get(sessionId) ?? new Set<string>()
-      if (!members.has(member) && members.size >= (this.heldLimit ?? limit)) return false
+      if (members.has(member)) return 'present'
+      if (members.size >= (this.heldLimit ?? limit)) return 'full'
       this.held.set(sessionId, members.add(member))
-      return true
+      return 'added'
     })
   }
 

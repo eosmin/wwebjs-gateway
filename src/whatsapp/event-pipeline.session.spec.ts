@@ -16,7 +16,8 @@ import {
   MAX_WAITING_EVENTS,
   SessionEventPipeline,
   type PipelineMessages,
-  type SessionPipelineOptions
+  type SessionPipelineOptions,
+  type HeldRelease
 } from './event-pipeline.session.js'
 import type { ClientEvent } from './whatsapp-client.port.js'
 
@@ -166,7 +167,7 @@ interface Env {
   unclaim: jest.Mock<Promise<void>, [string]>
   noteIncoming: jest.Mock<void, [Date]>
   handleIncoming: jest.Mock<Promise<boolean>, [string, string]>
-  holdIncoming: jest.Mock<Promise<void>, [string, string]>
+  holdIncoming: jest.Mock<Promise<HeldRelease | undefined>, [string, string]>
   settleHeld: jest.Mock<Promise<void>, []>
 }
 
@@ -188,7 +189,7 @@ function environment(previous?: Env): Env {
     claim: jest.fn(key => Promise.resolve(!seen.has(key) && Boolean(seen.add(key)))),
     noteIncoming: jest.fn<void, [Date]>(),
     handleIncoming: jest.fn((_chatId: string, _text: string) => Promise.resolve(false)),
-    holdIncoming: jest.fn((_chatId: string, _text: string) => Promise.resolve()),
+    holdIncoming: jest.fn((_chatId: string, _text: string) => Promise.resolve(undefined)),
     settleHeld: jest.fn(() => Promise.resolve()),
     unclaim: jest.fn((key: string) => {
       seen.delete(key)
@@ -2296,7 +2297,7 @@ describe('SessionEventPipeline send policy', () => {
     const order: string[] = []
     env.holdIncoming.mockImplementation(() => {
       order.push(`held after ${names(env).length} events`)
-      return Promise.resolve()
+      return Promise.resolve(undefined)
     })
     open(env)
 
@@ -2306,6 +2307,164 @@ describe('SessionEventPipeline send policy', () => {
     expect(env.holdIncoming).toHaveBeenCalledWith(CHAT, 'stop')
     expect(order).toEqual(['held after 0 events'])
     expect(names(env)).toEqual(['message:a'])
+  })
+
+  // A process that dies in the insert, or before it, must not take the opt-out with it
+  it('holds a message before it asks the table for it', async () => {
+    const env = environment()
+    let fail!: (error: Error) => void
+    const insert = jest.spyOn(env.messages, 'upsert').mockImplementation(
+      () =>
+        new Promise<never>((_resolve, reject) => {
+          fail = reject
+        })
+    )
+    open(env)
+
+    env.client.emit(message(incoming('a', 1, { body: 'stop' })))
+    await advance(0)
+
+    expect(insert).toHaveBeenCalledTimes(1)
+    expect(env.holdIncoming).toHaveBeenCalledWith(CHAT, 'stop')
+    fail(new Error('db down'))
+  })
+
+  it('holds a message that waits behind one the table is slow to take', async () => {
+    const env = environment()
+    let fail!: (error: Error) => void
+    jest.spyOn(env.messages, 'upsert').mockImplementationOnce(
+      () =>
+        new Promise<never>((_resolve, reject) => {
+          fail = reject
+        })
+    )
+    open(env)
+
+    env.client.emit(message(incoming('a', 1)))
+    env.client.emit(message(incoming('b', 1, { body: 'stop' })))
+    await advance(0)
+
+    expect(env.holdIncoming).toHaveBeenCalledWith(CHAT, 'stop')
+    fail(new Error('db down'))
+  })
+
+  it('releases what it held once the message is stored, before the policy sees it', async () => {
+    const env = environment()
+    const order: string[] = []
+    env.holdIncoming.mockResolvedValue(() => {
+      order.push(`released with ${env.messages.rows.size} rows`)
+      return Promise.resolve()
+    })
+    env.handleIncoming.mockImplementation(() => {
+      order.push('handled')
+      return Promise.resolve(false)
+    })
+    open(env)
+
+    env.client.emit(message(incoming('a', 1, { body: 'stop' })))
+    await advance(0)
+
+    expect(order).toEqual(['released with 1 rows', 'handled'])
+  })
+
+  it('keeps what it held for a message it cannot store', async () => {
+    const env = environment()
+    env.messages.failUpsert = true
+    const release = jest.fn((_stored: boolean) => Promise.resolve())
+    env.holdIncoming.mockResolvedValue(release)
+    open(env)
+
+    env.client.emit(message(incoming('a', 1, { body: 'stop' })))
+    await advance(0)
+
+    expect(release.mock.calls).toEqual([[false]])
+  })
+
+  it('releases what it held for a repeat it drops', async () => {
+    const env = environment()
+    const release = jest.fn((_stored: boolean) => Promise.resolve())
+    open(env)
+    env.client.emit(message(incoming('a', 1, { body: 'stop' })))
+    await advance(0)
+    env.holdIncoming.mockResolvedValue(release)
+
+    env.client.emit(message(incoming('a', 1, { body: 'stop' })))
+    await advance(0)
+
+    expect(release.mock.calls).toEqual([[true]])
+  })
+
+  // The claim of a process that died before its hold landed: the repeat is the only trace left
+  it('keeps what it held for a live repeat the table does not have', async () => {
+    const env = environment()
+    env.seen.add(`dedupe:${SESSION}:message:a`)
+    const release = jest.fn((_stored: boolean) => Promise.resolve())
+    env.holdIncoming.mockResolvedValue(release)
+    open(env)
+
+    env.client.emit(message(incoming('a', 1, { body: 'stop' })))
+    await advance(0)
+
+    expect(release.mock.calls).toEqual([[false]])
+    expect(names(env)).toEqual([])
+    await advance(OPTIONS.replayDelayMs)
+    expect(env.settleHeld).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps what it held for a repeat when the table cannot be asked', async () => {
+    const env = environment()
+    env.seen.add(`dedupe:${SESSION}:message:a`)
+    jest.spyOn(env.messages, 'findById').mockRejectedValue(new Error('db down'))
+    const release = jest.fn((_stored: boolean) => Promise.resolve())
+    env.holdIncoming.mockResolvedValue(release)
+    open(env)
+
+    env.client.emit(message(incoming('a', 1, { body: 'stop' })))
+    await advance(0)
+
+    expect(release.mock.calls).toEqual([[false]])
+  })
+
+  it('goes on when the release fails, and counts it', async () => {
+    const env = environment()
+    env.holdIncoming.mockResolvedValue(() => Promise.reject(new Error('redis down')))
+    open(env)
+
+    env.client.emit(message(incoming('a', 1)))
+    await advance(0)
+
+    expect(env.handleIncoming).toHaveBeenCalledTimes(1)
+    expect(await countOf(env, 'policy')).toBe(1)
+  })
+
+  // The claim of a process that died between taking it and storing the message
+  it('takes a reconciled message whose claim is taken but which the table does not have', async () => {
+    const env = environment()
+    env.seen.add(`dedupe:${SESSION}:message:a`)
+    const pipeline = open(env)
+
+    expect(await pipeline.reconcile([incoming('a', 1)])).toBe(1)
+    expect(env.messages.rows.has('a')).toBe(true)
+  })
+
+  it('drops a reconciled message the table has when its claim is taken', async () => {
+    const env = environment()
+    const pipeline = open(env)
+    env.client.emit(message(incoming('a', 1)))
+    await advance(0)
+    const upsert = jest.spyOn(env.messages, 'upsert')
+
+    expect(await pipeline.reconcile([incoming('a', 1)])).toBe(0)
+    expect(upsert).not.toHaveBeenCalled()
+  })
+
+  it('lets the claim stand when the table cannot be asked', async () => {
+    const env = environment()
+    env.seen.add(`dedupe:${SESSION}:message:a`)
+    jest.spyOn(env.messages, 'findById').mockRejectedValue(new Error('db down'))
+    const pipeline = open(env)
+
+    expect(await pipeline.reconcile([incoming('a', 1)])).toBe(0)
   })
 
   it('holds a message the reconciliation found and could not store', async () => {

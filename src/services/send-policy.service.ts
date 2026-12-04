@@ -21,6 +21,7 @@ import {
   SendPolicySettings
 } from '../types/send-policy.dto.js'
 
+import { HeldOptOutJournal } from './held-opt-out.journal.js'
 import {
   msUntilQuietEnds,
   normalizeContent,
@@ -34,7 +35,7 @@ import {
   type PolicyState,
   STATE_LIST_LIMIT
 } from './send-policy.state.js'
-import { PolicyStateStore, UnreadablePolicyState } from './send-policy.store.js'
+import { PolicyStateStore, UnreadablePolicyState, type HoldResult } from './send-policy.store.js'
 
 const MS_PER_MINUTE = 60_000
 const MS_PER_HOUR = 3_600_000
@@ -171,6 +172,19 @@ export class HeldOptOutLimit extends Error {
   }
 }
 
+// Ends the part of one message in a held entry: whether the database has the message now
+export type HeldRelease = (stored: boolean) => Promise<void>
+
+// A held entry the messages of this process are counting on
+interface Holding {
+  // Messages whose hold or insert is not over
+  pending: number
+  // Where this process put the entry: only that is its to remove
+  added: Set<'redis' | 'journal'>
+  // One of its messages was not stored: the entry stays until it is compared
+  kept: boolean
+}
+
 type DeferredOptOutListener = (sessionId: string, chatId: string) => void
 
 // The state or the settings of the session cannot be read right now
@@ -236,8 +250,8 @@ export class SendPolicyService {
   private readonly listeners = new Set<ReachabilityListener>()
   private readonly decisionListeners = new Set<DecisionListener>()
   private readonly deferredListeners = new Set<DeferredOptOutListener>()
-  // Held messages Redis did not take, until it does; lost with the process
-  private readonly unsaved = new Map<string, Set<string>>()
+  // By session and entry, while messages of this process are waiting for the database
+  private readonly holdings = new Map<string, Holding>()
   private readonly digestSecret: string
   private readonly heldFullLog = new LogThrottle(HELD_FULL_LOG_MS)
 
@@ -246,7 +260,8 @@ export class SendPolicyService {
     @Inject(MessagesRepository) private readonly messages: MessagesRepository,
     @Inject(SuppressionsRepository) private readonly suppressions: SuppressionsRepository,
     @Inject(SessionsRepository) private readonly sessions: SessionsRepository,
-    @Inject(PolicyStateStore) private readonly store: PolicyStateStore
+    @Inject(PolicyStateStore) private readonly store: PolicyStateStore,
+    @Inject(HeldOptOutJournal) private readonly journal: HeldOptOutJournal
   ) {
     this.digestSecret = config.ADMIN_API_KEY
   }
@@ -384,38 +399,84 @@ export class SendPolicyService {
     return created
   }
 
-  // Remembers an incoming message `handleIncoming` could not take (the database is away), so no
-  // send to its chat is allowed before it was compared with the opt-out keywords. It reads nothing
-  // from the database: a message that cannot be a keyword the policy already knows is not kept,
-  // and of the others only the chat and a keyed digest of the text. Throws when there is no room.
-  async holdIncoming(sessionId: string, chatId: string, text: string): Promise<void> {
+  // Remembers an incoming message before the database has it, so no send to its chat is allowed
+  // before it was compared with the opt-out keywords, whatever happens to the process. It reads
+  // nothing from the database: a message that cannot be a keyword the policy already knows is not
+  // kept, and of the others only the chat and a keyed digest of the text. Redis takes it, or the
+  // journal on disk (ADR 0036). Messages of one chat with the same text share the entry, which
+  // leaves once all of them are stored. No release for an entry an earlier process left, or one
+  // that could not be stored: its message may be nowhere else. Throws when there is no room.
+  async holdIncoming(
+    sessionId: string,
+    chatId: string,
+    text: string
+  ): Promise<HeldRelease | undefined> {
     const normalized = normalizeKeyword(text)
-    if (normalized === '' || normalized.length > HELD_TEXT_MAX_LENGTH) return
-    if (chatId.length > MAX_CHAT_ID_LENGTH) return
+    if (normalized === '' || normalized.length > HELD_TEXT_MAX_LENGTH) return undefined
+    if (chatId.length > MAX_CHAT_ID_LENGTH) return undefined
     const known = this.settings.get(sessionId)
     // Older than they are kept, or changed since (`readAt` 0): the keywords may be others by now
     const current = known && Date.now() - known.readAt < SETTINGS_TTL_MS
-    if (current && !known.limits.optOutKeywords.includes(normalized)) return
+    if (current && !known.limits.optOutKeywords.includes(normalized)) return undefined
     const member = JSON.stringify([chatId, this.keywordDigest(normalized)])
+    const key = `${sessionId} ${member}`
+    const holding = this.holdings.get(key) ?? { pending: 0, added: new Set(), kept: false }
+    // Counted before the store answers: another message must not take the entry away meanwhile
+    holding.pending += 1
+    this.holdings.set(key, holding)
     try {
-      const held = await this.io(
+      await this.putHeld(sessionId, member, holding)
+    } catch (error) {
+      await this.endHold(sessionId, member, holding, false)
+      throw error
+    }
+    if (holding.added.size === 0) {
+      await this.endHold(sessionId, member, holding, false)
+      return undefined
+    }
+    return stored => this.endHold(sessionId, member, holding, stored)
+  }
+
+  private async putHeld(sessionId: string, member: string, holding: Holding): Promise<void> {
+    let held: HoldResult
+    let place: 'redis' | 'journal' = 'redis'
+    try {
+      held = await this.io(
         this.store.holdOptOut(sessionId, member, HELD_OPT_OUT_LIMIT),
         'hold opt-out'
       )
-      if (held) return
     } catch {
-      const waiting = this.unsaved.get(sessionId) ?? new Set<string>()
-      if (waiting.has(member) || waiting.size < HELD_OPT_OUT_LIMIT) {
-        this.unsaved.set(sessionId, waiting.add(member))
-        return
-      }
+      place = 'journal'
+      held = await this.journal.add(sessionId, member, HELD_OPT_OUT_LIMIT)
     }
+    if (held === 'added') holding.added.add(place)
+    if (held !== 'full') return
     if (this.heldFullLog.next()) {
       this.logger.error(
         `[${sessionId}] No room left to hold an incoming message: an opt-out may be lost`
       )
     }
     throw new HeldOptOutLimit()
+  }
+
+  private async endHold(
+    sessionId: string,
+    member: string,
+    holding: Holding,
+    stored: boolean
+  ): Promise<void> {
+    holding.pending -= 1
+    if (!stored) holding.kept = true
+    if (holding.pending > 0) return
+    const key = `${sessionId} ${member}`
+    // Not the one of this message any more: the session was deleted
+    if (this.holdings.get(key) !== holding) return
+    this.holdings.delete(key)
+    if (holding.kept) return
+    if (holding.added.has('journal')) await this.journal.remove(sessionId, [member])
+    if (holding.added.has('redis')) {
+      await this.io(this.store.releaseOptOuts(sessionId, [member]), 'held opt-out release')
+    }
   }
 
   // Compares what is held with the opt-out keywords and puts the chats that match on the
@@ -446,9 +507,9 @@ export class SendPolicyService {
 
   // Runs inside the lock of the session
   private async settle(sessionId: string): Promise<void> {
-    await this.saveUnsaved(sessionId)
+    await this.saveJournaled(sessionId)
     const saved = await this.io(this.store.listHeldOptOuts(sessionId), 'held opt-outs read')
-    const waiting = [...(this.unsaved.get(sessionId) ?? [])]
+    const waiting = await this.io(this.journal.list(sessionId), 'held opt-outs journal read')
     const members = [...new Set([...saved, ...waiting])]
     if (members.length === 0) return
     const keywords = await this.optOutKeywordsOf(sessionId)
@@ -461,9 +522,7 @@ export class SendPolicyService {
     for (const chatId of chats) await this.optOut(sessionId, chatId)
     await this.io(this.store.releaseOptOuts(sessionId, members), 'held opt-outs release')
     // Only what was compared: a message held meanwhile stays
-    const left = this.unsaved.get(sessionId)
-    for (const member of waiting) left?.delete(member)
-    if (left?.size === 0) this.unsaved.delete(sessionId)
+    await this.io(this.journal.remove(sessionId, waiting), 'held opt-outs journal release')
   }
 
   // The stored messages of a chat the pipeline has not shown yet: it died before it could, or the
@@ -498,23 +557,25 @@ export class SendPolicyService {
     if (created) this.tellOptOut(sessionId, chatId)
   }
 
-  // Moves to Redis what it did not take before, so a restart keeps it. What still fails stays.
-  private async saveUnsaved(sessionId: string): Promise<void> {
-    const waiting = this.unsaved.get(sessionId)
-    if (!waiting) return
+  // Moves to Redis what it did not take before. What still fails stays in the journal.
+  private async saveJournaled(sessionId: string): Promise<void> {
+    const waiting = await this.io(this.journal.list(sessionId), 'held opt-outs journal read')
+    const moved: string[] = []
     for (const member of waiting) {
       try {
         const held = await this.io(
           this.store.holdOptOut(sessionId, member, HELD_OPT_OUT_LIMIT),
           'hold opt-out'
         )
-        if (!held) return
+        if (held === 'full') break
       } catch {
-        return
+        break
       }
-      waiting.delete(member)
+      moved.push(member)
     }
-    this.unsaved.delete(sessionId)
+    if (moved.length > 0) {
+      await this.io(this.journal.remove(sessionId, moved), 'held opt-outs journal release')
+    }
   }
 
   private tellOptOut(sessionId: string, chatId: string): void {
@@ -636,7 +697,12 @@ export class SendPolicyService {
     return this.lock.run(sessionId, async () => {
       this.drop(sessionId)
       try {
-        await this.io(this.store.delete(sessionId), 'policy state delete')
+        // The journal first, since it needs no Redis; each is deleted even if the other fails
+        try {
+          await this.io(this.journal.drop(sessionId), 'held opt-outs journal delete')
+        } finally {
+          await this.io(this.store.delete(sessionId), 'policy state delete')
+        }
       } finally {
         // A read that started while the delete was running may have cached what is being deleted
         this.drop(sessionId)
@@ -648,7 +714,9 @@ export class SendPolicyService {
     this.epochs.set(sessionId, (this.epochs.get(sessionId) ?? 0) + 1)
     this.states.delete(sessionId)
     this.settings.delete(sessionId)
-    this.unsaved.delete(sessionId)
+    for (const key of this.holdings.keys()) {
+      if (key.startsWith(`${sessionId} `)) this.holdings.delete(key)
+    }
   }
 
   // The limits of the session. A row that is missing or whose settings are invalid never loosens

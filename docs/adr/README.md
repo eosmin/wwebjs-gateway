@@ -64,3 +64,4 @@ The other options and why each was not chosen.
 | [0032](0032-cap-the-shutdown-phases-and-park-late-events.md) | Cap the shutdown phases and park the events of the messages kept back |
 | [0033](0033-a-long-wait-of-one-chat-leaves-the-send-lane.md) | A long wait of one chat leaves the send lane, and quiet hours are not time waited |
 | [0034](0034-pause-a-webhook-that-keeps-failing.md) | Pause a webhook that keeps failing, and keep its deliveries |
+| [0036](0036-hold-before-the-insert.md) | Hold an opt-out candidate before the insert, on disk when Redis does not take it |
