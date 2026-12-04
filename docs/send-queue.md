@@ -101,7 +101,7 @@ Some delays of the send policy are waited out inside the lane: the budgets of th
 - quiet hours (up to a day) and the gap between two new chats (`COLD_SEND_MIN_GAP_MS`), which only apply to cold sends;
 - the pacing of one chat (`PER_CHAT_MIN_INTERVAL_MS`, `PER_CHAT_MAX_PER_MINUTE`) when the wait is longer than 5 s. A shorter one stays in the lane, because a job that leaves it comes back behind everything that is waiting. If Redis refuses the move (no memory left, a blip) the job waits in the lane instead.
 
-The time of a delay counts against `SEND_POLICY_MAX_WAIT_MS`, in the lane or out of it. The hold of quiet hours is the exception: it counts neither while it lasts nor afterwards ([ADR 0031](adr/0031-a-long-wait-of-one-chat-leaves-the-send-lane.md)).
+The time of a delay counts against `SEND_POLICY_MAX_WAIT_MS`, in the lane or out of it. The hold of quiet hours is the exception: it counts neither while it lasts nor afterwards ([ADR 0033](adr/0033-a-long-wait-of-one-chat-leaves-the-send-lane.md)).
 
 The order that matters is the one inside a conversation, so the check "is an older job of mine still queued?" looks at the jobs of the same chat only. Each job is named `send:<chat id>` and the check reads that name from the hash of the job, without loading its data; a job left by an older version (named `send`) counts for every chat. A younger message to a chat steps aside while an older one of the same chat is pending: for a second when the older one is waiting its turn, and until it is due (looking again at least every 30 s) when it is held.
 

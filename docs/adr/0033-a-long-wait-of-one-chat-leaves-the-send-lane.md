@@ -1,4 +1,4 @@
-# ADR 0031: a long wait of one chat leaves the send lane, and quiet hours are not time waited
+# ADR 0033: a long wait of one chat leaves the send lane, and quiet hours are not time waited
 
 Status: Accepted (2026-12-04)
 
