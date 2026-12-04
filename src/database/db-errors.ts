@@ -63,6 +63,21 @@ const RETRY_SAFE_SQLSTATES: ReadonlySet<string> = new Set([
   '57P03'
 ])
 const RETRY_SAFE_SOCKET_CODES: ReadonlySet<string> = new Set(['ECONNREFUSED', 'EAI_AGAIN'])
+// What pg and its pool throw when the server does not answer. The driver adapter lets them through as
+// plain errors with no code, so the exact message is what tells them apart (pg 8, pg-pool 3). The
+// frozen-Postgres chaos suite gets them from a paused server, so an upgrade that renames them fails it.
+// No connection was given to the statement: it was never sent
+const NOT_SENT_MESSAGES: ReadonlySet<string> = new Set([
+  'timeout exceeded when trying to connect',
+  'Connection terminated due to connection timeout'
+])
+// The statement may have reached the server, and may still run there
+const OUTCOME_UNKNOWN_MESSAGES: ReadonlySet<string> = new Set([
+  'Query read timeout',
+  'Connection terminated unexpectedly',
+  // The connection died between two statements of a transaction
+  'Client has encountered a connection error and is not queryable'
+])
 // How far down a chain of `cause` the code is looked for
 const MAX_CAUSE_DEPTH = 5
 
@@ -87,7 +102,8 @@ export const isSerializationFailure = (error: unknown): boolean => hasCode(error
 export const isTransientDbError = (error: unknown): boolean =>
   error instanceof Prisma.PrismaClientInitializationError ||
   (error instanceof Prisma.PrismaClientKnownRequestError && TRANSIENT_CODES.has(error.code)) ||
-  databaseCodesOf(error).some(isTransientCode)
+  databaseCodesOf(error).some(isTransientCode) ||
+  isSilentServer(error)
 
 // What the HTTP filter answers with 503: a failure of Prisma that waiting cures. Not any error that
 // carries a socket code: an ECONNREFUSED from a webhook target or from Redis is not the database.
@@ -97,11 +113,13 @@ export function isDatabaseUnavailable(error: unknown): boolean {
   if (error instanceof Prisma.PrismaClientInitializationError) {
     return error.errorCode !== undefined && TRANSIENT_CODES.has(error.errorCode)
   }
-  return (
-    (error instanceof Prisma.PrismaClientKnownRequestError ||
-      error instanceof Prisma.PrismaClientUnknownRequestError) &&
-    isTransientDbError(error)
-  )
+  if (
+    error instanceof Prisma.PrismaClientKnownRequestError ||
+    error instanceof Prisma.PrismaClientUnknownRequestError
+  ) {
+    return isTransientDbError(error)
+  }
+  return isSilentServer(error)
 }
 
 // A transient failure after which the same write can run again with no risk of it counting twice. Use
@@ -112,6 +130,10 @@ export function isRetrySafeDbError(error: unknown): boolean {
   if (error instanceof Prisma.PrismaClientKnownRequestError && RETRY_SAFE_CODES.has(error.code)) {
     return true
   }
+  // The outermost message of pg tells: a connection that was never had carries the end of the socket
+  // as its cause
+  const silence = silenceOf(error)
+  if (silence !== undefined) return NOT_SENT_MESSAGES.has(silence)
   const codes = databaseCodesOf(error)
   // One code that leaves the outcome open is enough to make the whole error unsafe
   if (codes.some(code => isTransientCode(code) && !isRetrySafeCode(code))) return false
@@ -127,26 +149,41 @@ const isTransientCode = (code: string): boolean =>
 const asRecord = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : undefined
 
-// Every Postgres or socket code an error carries: raw SQL and the driver adapter put the SQLSTATE in
-// `meta.code` or `meta.driverAdapterError.cause.originalCode`, a driver error in `code`, and a
-// wrapper in `cause`
-function databaseCodesOf(error: unknown): string[] {
-  const codes: string[] = []
+// The error and what it wraps, outermost first
+function chainOf(error: unknown): Record<string, unknown>[] {
+  const chain: Record<string, unknown>[] = []
   const seen = new Set<unknown>()
   let current: unknown = error
   for (let depth = 0; depth < MAX_CAUSE_DEPTH && current !== undefined; depth++) {
     const record = asRecord(current)
     if (!record || seen.has(record)) break
     seen.add(record)
-    const meta = asRecord(record.meta)
-    const adapterCause = asRecord(asRecord(meta?.driverAdapterError)?.cause)
-    for (const candidate of [record.code, meta?.code, adapterCause?.originalCode]) {
-      if (typeof candidate === 'string') codes.push(candidate)
-    }
+    chain.push(record)
     current = record.cause
   }
-  return codes
+  return chain
 }
+
+const stringsOf = (candidates: unknown[]): string[] =>
+  candidates.filter(candidate => typeof candidate === 'string')
+
+// Every Postgres or socket code an error carries: raw SQL and the driver adapter put the SQLSTATE in
+// `meta.code` or `meta.driverAdapterError.cause.originalCode`, a driver error in `code`, and a
+// wrapper in `cause`
+const databaseCodesOf = (error: unknown): string[] =>
+  chainOf(error).flatMap(record => {
+    const meta = asRecord(record.meta)
+    const adapterCause = asRecord(asRecord(meta?.driverAdapterError)?.cause)
+    return stringsOf([record.code, meta?.code, adapterCause?.originalCode])
+  })
+
+// The outermost message of pg for a server that does not answer, if the error carries one
+const silenceOf = (error: unknown): string | undefined =>
+  stringsOf(chainOf(error).map(record => record.message)).find(
+    message => NOT_SENT_MESSAGES.has(message) || OUTCOME_UNKNOWN_MESSAGES.has(message)
+  )
+
+const isSilentServer = (error: unknown): boolean => silenceOf(error) !== undefined
 
 // Runs a write that targets one row; a row that does not exist gives null instead of an error
 export async function nullIfMissing<T>(write: Promise<T>): Promise<T | null> {

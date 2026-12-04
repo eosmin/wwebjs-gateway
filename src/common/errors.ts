@@ -136,7 +136,7 @@ export const ERROR_DEFINITIONS = {
   DATABASE_UNAVAILABLE: {
     status: HttpStatus.SERVICE_UNAVAILABLE,
     meaning:
-      'Postgres cannot be reached or dropped the connection, so the request could not be served. Wait the seconds in the Retry-After header and repeat it; the gateway reconnects by itself. A write whose connection dropped mid-statement may have taken effect, so repeat it with an Idempotency-Key where the route takes one (or check the result first).'
+      'Postgres cannot be reached, dropped the connection or did not answer in time, so the request could not be served. Wait the seconds in the Retry-After header and repeat it; the gateway reconnects by itself. A write whose connection dropped or timed out mid-statement may have taken effect, so repeat it with an Idempotency-Key where the route takes one (or check the result first).'
   },
   SHUTTING_DOWN: {
     status: HttpStatus.SERVICE_UNAVAILABLE,

@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common'
 import { PrismaPg } from '@prisma/adapter-pg'
+import { Pool } from 'pg'
 
 import { type AppConfig, parseEnv } from '../config/env.schema.js'
 import { Prisma } from '../generated/prisma/client.js'
@@ -67,13 +68,58 @@ describe('PrismaService', () => {
     jest.restoreAllMocks()
   })
 
+  // The options of the pool the adapter was given
+  const poolOptions = (): unknown => {
+    const [pool] = jest.mocked(PrismaPg).mock.lastCall ?? []
+    return pool instanceof Pool ? pool.options : undefined
+  }
+
   it('bounds the time a connection may take, so an address that never answers cannot hang the boot', () => {
-    expect(PrismaPg).toHaveBeenCalledWith(
-      expect.objectContaining({
-        connectionString: URL_WITH_PASSWORD,
-        connectionTimeoutMillis: 5000
-      })
-    )
+    expect(poolOptions()).toMatchObject({
+      connectionString: URL_WITH_PASSWORD,
+      connectionTimeoutMillis: 5000
+    })
+  })
+
+  it('bounds the time a query may take, so a server that stops answering cannot hold it', () => {
+    expect(config.DATABASE_QUERY_TIMEOUT_MS).toBe(30000)
+    expect(poolOptions()).toMatchObject({ query_timeout: 30000 })
+  })
+
+  const guardedPool = (): Pool => {
+    const [pool] = jest.mocked(PrismaPg).mock.lastCall ?? []
+    if (!(pool instanceof Pool)) throw new Error('the adapter was not given a pool')
+    return pool
+  }
+
+  // A server that is only slow keeps running what the gateway gave up on, and the pool opens another
+  // connection for the next query: the server has to give up too, after the client did
+  it('makes the server abandon a statement at twice the bound', () => {
+    expect(poolOptions()).toMatchObject({ statement_timeout: 60000 })
+  })
+
+  it.each([
+    ['T', 1],
+    ['E', 1],
+    ['I', 0],
+    [null, 0]
+  ])('closes a connection released with transaction status %s: %i time(s)', (status, times) => {
+    const end = jest.fn().mockResolvedValue(undefined)
+
+    guardedPool().emit('release', undefined, { getTransactionStatus: () => status, end })
+
+    expect(end).toHaveBeenCalledTimes(times)
+  })
+
+  // The adapter would build a pool of its own, without the guard, for a query that came late
+  it('ends its pool on shutdown and keeps the adapter on that pool', async () => {
+    const pool = guardedPool()
+    const end = jest.spyOn(pool, 'end')
+
+    await service.onApplicationShutdown()
+
+    expect(end).toHaveBeenCalledTimes(1)
+    expect(jest.mocked(PrismaPg).mock.lastCall?.[1]).toBeUndefined()
   })
 
   it('connects and checks the link with a query on the first attempt', async () => {

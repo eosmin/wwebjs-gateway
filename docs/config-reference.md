@@ -15,6 +15,7 @@ Every environment variable the gateway reads. `.env.example` declares the same s
 | `PUBLIC_BASE_URL` | URL | yes |  | Public URL of the gateway, used to build absolute links |
 | `LOG_LEVEL` | `fatal`, `error`, `warn`, `info`, `debug`, `trace`, `silent` | no | `info` | Minimum level written by the logger |
 | `DATABASE_URL` | URL | yes |  | PostgreSQL connection string |
+| `DATABASE_QUERY_TIMEOUT_MS` | integer, 1000 to 600000 | no | `30000` | Milliseconds a query of the gateway waits for Postgres before it fails as an outage (503 DATABASE_UNAVAILABLE); without it a database that stops answering with its connections open holds every query. Whether the statement ran is then unknown. Migrations are not bound by it |
 | `REDIS_URL` | URL | yes |  | Redis connection string |
 | `REDIS_CONNECT_TIMEOUT_MS` | integer, 1 or more | no | `15000` | Milliseconds the gateway waits for Redis at start before it exits with an error; once it runs, a lost connection is retried without a limit |
 | `ADMIN_API_KEY` | string, 32 characters or more | yes |  | Admin API key, 32 characters or more (stored only as a hash) |

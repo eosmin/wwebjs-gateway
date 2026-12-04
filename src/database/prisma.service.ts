@@ -6,6 +6,7 @@ import {
   type OnModuleInit
 } from '@nestjs/common'
 import { PrismaPg } from '@prisma/adapter-pg'
+import { Pool } from 'pg'
 import { z } from 'zod'
 
 import { retry } from '../common/lib/retry.js'
@@ -23,6 +24,7 @@ const CONNECT_MAX_DELAY_MS = 5000
 // boot inside one attempt and the retry loop above would never get to count it
 const CONNECT_TIMEOUT_MS = 5000
 const DISCONNECT_TIMEOUT_MS = 5000
+const SERVER_TIMEOUT_FACTOR = 2
 
 // Retrying cannot fix these: the credentials or the database name are wrong. The list is minimal on
 // purpose: any other kind is retried, which only costs time before the boot fails
@@ -58,17 +60,46 @@ function scrubCredentials(text: string): string {
     .replace(/(password=)[^\s&]+/gi, '$1<redacted>')
 }
 
+function createPool(config: AppConfig): Pool {
+  const pool = new Pool({
+    connectionString: config.DATABASE_URL,
+    connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
+    // A server that stops answering with its sockets open (frozen, a lost network path) gives no
+    // error at all: without a bound every query on an open connection waits for ever
+    query_timeout: config.DATABASE_QUERY_TIMEOUT_MS,
+    // A server that is only slow or blocked keeps a statement the client gave up on, and each
+    // replacement connection can add another. It abandons it itself, well after the client did, so
+    // what the gateway sees is always its own bound
+    statement_timeout: config.DATABASE_QUERY_TIMEOUT_MS * SERVER_TIMEOUT_FACTOR
+  })
+  // A transaction the bound cut is handed back as if it had ended: its ROLLBACK waits behind the
+  // stuck statement and is dropped unsent. Whatever ran next on that connection would report success
+  // and never commit, so a connection that comes back inside a transaction is closed instead
+  pool.on('release', (_error, client) => {
+    const status = client.getTransactionStatus()
+    // The pool drops a client that is ending
+    if (status === 'T' || status === 'E') void client.end()
+  })
+  return pool
+}
+
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleInit, OnApplicationShutdown {
   private readonly logger = new Logger(PrismaService.name)
 
+  private readonly pool: Pool
+
   constructor(@Inject(APP_CONFIG) config: AppConfig) {
-    super({
-      adapter: new PrismaPg({
-        connectionString: config.DATABASE_URL,
-        connectionTimeoutMillis: CONNECT_TIMEOUT_MS
-      })
-    })
+    // The pool stays the service's: told to dispose of it, the adapter would build one of its own,
+    // without the guard above, for a query that came after the disconnect
+    const pool = createPool(config)
+    super({ adapter: new PrismaPg(pool) })
+    this.pool = pool
+  }
+
+  private async close(): Promise<void> {
+    await this.$disconnect()
+    if (!this.pool.ending) await this.pool.end()
   }
 
   async onModuleInit(): Promise<void> {
@@ -95,7 +126,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnAppli
       )
     } catch (error) {
       // Nest does not run onModuleDestroy when init throws, so the pool is released here
-      await this.$disconnect().catch(() => undefined)
+      await this.close().catch(() => undefined)
       throw error
     }
   }
@@ -104,7 +135,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnAppli
   // before them), so nothing writes to a closed pool. Bounded, so a stuck pool cannot hold the exit.
   async onApplicationShutdown(): Promise<void> {
     try {
-      await withTimeout(this.$disconnect(), DISCONNECT_TIMEOUT_MS, 'postgres disconnect')
+      await withTimeout(this.close(), DISCONNECT_TIMEOUT_MS, 'postgres disconnect')
     } catch {
       this.logger.warn('Postgres did not disconnect cleanly, giving up')
     }

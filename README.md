@@ -181,6 +181,7 @@ internal link is broken or when a guide is missing from this list.
 - [ADR 0035](docs/adr/0035-bound-the-delivery-queue-in-bytes.md): the delivery queue is bounded in bytes; a delivery that does not fit goes without its file, then to the dead letters.
 - [ADR 0036](docs/adr/0036-hold-before-the-insert.md): an incoming message is held for the send policy before it is stored, on disk when Redis does not take it.
 - [ADR 0037](docs/adr/0037-filter-the-outgoing-traffic-on-the-server.md): what the browser may not reach is closed by a firewall of the server.
+- [ADR 0038](docs/adr/0038-bound-every-query-of-the-gateway.md): every query has a time limit, so a frozen Postgres is an outage and not a wait without end.
 
 ## Repository settings
 

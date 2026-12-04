@@ -266,6 +266,61 @@ describe('db-errors', () => {
     })
   })
 
+  // What pg and its pool throw when a server stops answering with its sockets open. The driver adapter
+  // lets them through as plain errors, with no code, so the message is all there is to tell them by
+  // (shapes taken from a paused server: tests/integration/postgres-frozen-chaos.integration.spec.ts)
+  describe('a Postgres that does not answer', () => {
+    const notSent = [
+      'timeout exceeded when trying to connect',
+      'Connection terminated due to connection timeout'
+    ]
+    const outcomeUnknown = [
+      'Query read timeout',
+      'Connection terminated unexpectedly',
+      'Client has encountered a connection error and is not queryable'
+    ]
+
+    it.each([...notSent, ...outcomeUnknown])('answers 503 and waits for "%s"', message => {
+      expect(isDatabaseUnavailable(new Error(message))).toBe(true)
+      expect(isTransientDbError(new Error(message))).toBe(true)
+    })
+
+    it.each(notSent)('may repeat any write after "%s": nothing was sent', message => {
+      expect(isRetrySafeDbError(new Error(message))).toBe(true)
+    })
+
+    it.each(outcomeUnknown)('does not repeat a counted write after "%s"', message => {
+      expect(isRetrySafeDbError(new Error(message))).toBe(false)
+    })
+
+    // The shape pg-pool gives a connection to a server that accepts it and says nothing
+    it('goes by the outermost message: a connection that was never had sent nothing', () => {
+      const never = new Error('Connection terminated due to connection timeout', {
+        cause: new Error('Connection terminated unexpectedly')
+      })
+
+      expect(isDatabaseUnavailable(never)).toBe(true)
+      expect(isRetrySafeDbError(never)).toBe(true)
+    })
+
+    it('finds the message down the chain of causes', () => {
+      const wrapped = new Error('wrapper', { cause: new Error('Query read timeout') })
+
+      expect(isDatabaseUnavailable(wrapped)).toBe(true)
+      expect(isRetrySafeDbError(wrapped)).toBe(false)
+    })
+
+    it.each([
+      'Query read timeout after 3 retries',
+      'Connection terminated',
+      'Connection is closed.',
+      'timeout expired'
+    ])('takes only the exact messages of pg, not "%s"', message => {
+      expect(isDatabaseUnavailable(new Error(message))).toBe(false)
+      expect(isTransientDbError(new Error(message))).toBe(false)
+    })
+  })
+
   describe('nullIfMissing', () => {
     it('gives the value of a write that worked', async () => {
       await expect(nullIfMissing(Promise.resolve(7))).resolves.toBe(7)

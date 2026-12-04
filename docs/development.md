@@ -116,7 +116,7 @@ needs for the ESM-only packages of Nest 12. If you run `jest` through another to
   `pnpm infra:up` first. They run one at a time. The critical code (the send queue, the event
   pipeline and the order buffer) has 90 % thresholds, measured with the unit specs of those files too.
 - **Chaos suites** (`tests/integration/*-chaos.integration.spec.ts`) stop and start the real servers
-  under the gateway: Redis restarting under the queues, a Postgres outage. They need Docker and
+  under the gateway: Redis restarting under the queues, a Postgres outage or a frozen one. They need Docker and
   nothing else: `tests/helpers/chaos.ts` starts a Postgres and a Redis of their own (the images of
   `docker-compose.yml`) on free loopback ports, labelled `wwebjs-gw.chaos=1`, and removes them at the end,
   so they never touch the stack of `pnpm infra:up`. A run that died leaves its containers behind:

@@ -67,3 +67,4 @@ The other options and why each was not chosen.
 | [0035](0035-bound-the-delivery-queue-in-bytes.md) | The delivery queue is bounded in bytes, and what does not fit loses its file first |
 | [0036](0036-hold-before-the-insert.md) | Hold an opt-out candidate before the insert, on disk when Redis does not take it |
 | [0037](0037-filter-the-outgoing-traffic-on-the-server.md) | Filter the outgoing traffic of the gateway on the server |
+| [0038](0038-bound-every-query-of-the-gateway.md) | Every query of the gateway has a time limit |

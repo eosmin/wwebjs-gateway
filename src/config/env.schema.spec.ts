@@ -16,6 +16,7 @@ const DEFAULTS = {
   HTTP_REQUEST_TIMEOUT_MS: 120000,
   HTTP_HEADERS_TIMEOUT_MS: 30000,
   HTTP_CONNECTION_TIMEOUT_MS: 0,
+  DATABASE_QUERY_TIMEOUT_MS: 30000,
   REDIS_CONNECT_TIMEOUT_MS: 15000,
   LOG_LEVEL: 'info',
   API_KEY_ROTATION_GRACE_MINUTES: 10,
@@ -128,6 +129,11 @@ describe('envSchema', () => {
     expect([PUBLIC_BASE_URL, DATABASE_URL, REDIS_URL, ADMIN_API_KEY, METRICS_TOKEN]).toEqual(
       Object.values(valid)
     )
+  })
+
+  // Node takes a timer past 2^31 ms for 1 ms: a huge value would fail every query at once
+  it.each(['999', '600001', '9999999999'])('refuses a DATABASE_QUERY_TIMEOUT_MS of %s', value => {
+    expect(envSchema.safeParse({ ...valid, DATABASE_QUERY_TIMEOUT_MS: value }).success).toBe(false)
   })
 
   it.each(['postgres://h/db', 'postgresql://h/db'])('accepts the DATABASE_URL %s', url => {
