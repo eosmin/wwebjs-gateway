@@ -17,6 +17,18 @@ const LOOPBACK = '127.0.0.1'
 const CHAT_INTERVAL_MS = 4000
 // Longer than the interval and than one deferral of a delivery (5 to 10 s)
 const OUTAGE_MS = 12_000
+// Time for a repeat of a delivery to show, if there were one
+const HELD_SETTLE_MS = 2000
+
+const GATEWAY_ENV = {
+  WEBHOOK_PRIVATE_HOST_ALLOWLIST: LOOPBACK,
+  // So few attempts that an outage which spent them would end in dead letters
+  WEBHOOK_MAX_ATTEMPTS: '2',
+  WEBHOOK_BACKOFF_MS: '20',
+  PER_CHAT_MIN_INTERVAL_MS: String(CHAT_INTERVAL_MS),
+  INBOUND_ORDER_WINDOW_MS: '50',
+  INBOUND_ORDER_MAX_HOLD_MS: '500'
+}
 
 const wait = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -33,18 +45,7 @@ describe('Postgres outage under the pipelines (chaos)', () => {
   beforeAll(async () => {
     postgres = await startPostgres()
     redis = await startRedis()
-    gateway = await bootGateway(
-      { DATABASE_URL: postgres.url, REDIS_URL: redis.url },
-      {
-        WEBHOOK_PRIVATE_HOST_ALLOWLIST: LOOPBACK,
-        // So few attempts that an outage which spent them would end in dead letters
-        WEBHOOK_MAX_ATTEMPTS: '2',
-        WEBHOOK_BACKOFF_MS: '20',
-        PER_CHAT_MIN_INTERVAL_MS: String(CHAT_INTERVAL_MS),
-        INBOUND_ORDER_WINDOW_MS: '50',
-        INBOUND_ORDER_MAX_HOLD_MS: '500'
-      }
-    )
+    gateway = await bootGateway({ DATABASE_URL: postgres.url, REDIS_URL: redis.url }, GATEWAY_ENV)
     const address = await receiver.start()
     const created = await gateway.call('POST', '/v1/webhooks', {
       url: `${address}/hook`,
@@ -105,6 +106,54 @@ describe('Postgres outage under the pipelines (chaos)', () => {
     const failed = await gateway.call('GET', `/v1/webhooks/${webhookId}/deliveries?status=failed`)
     expect(failed.json<{ items: unknown[] }>().items).toEqual([])
   }, 120_000)
+
+  // What any write to a webhook (or a restart) leaves behind: the next event has to read the list
+  // from the database. Done once the database is gone, so nothing can read it again in between.
+  const forgetWebhookList = async (): Promise<void> => {
+    // Loaded here: the configuration is read when the application is first imported
+    const { WebhookService } = await import('../../src/services/webhook.service.js')
+    gateway.app.get(WebhookService).invalidate()
+  }
+
+  it('keeps an event whose webhooks are not in memory and sends it once after the outage', async () => {
+    const cold = `cold-${randomUUID()}`
+    await postgres.stop()
+    try {
+      await forgetWebhookList()
+      emit(cold)
+      await wait(OUTAGE_MS)
+      expect(handled()).not.toContain(cold)
+    } finally {
+      await postgres.start()
+    }
+
+    await eventually(() => handled().includes(cold), { what: 'the held event' })
+    await wait(HELD_SETTLE_MS)
+    expect(handled().filter(id => id === cold)).toHaveLength(1)
+    const failed = await gateway.call('GET', `/v1/webhooks/${webhookId}/deliveries?status=failed`)
+    expect(failed.json<{ items: unknown[] }>().items).toEqual([])
+  }, 120_000)
+
+  it('still has the held event after a restart in the middle of the outage', async () => {
+    const kept = `restart-${randomUUID()}`
+    await postgres.stop()
+    try {
+      await forgetWebhookList()
+      emit(kept)
+      // The event has to be out of the order buffer and held before the process goes
+      await wait(OUTAGE_MS)
+      await gateway.close()
+    } finally {
+      await postgres.start()
+    }
+    expect(handled()).not.toContain(kept)
+
+    gateway = await bootGateway({ DATABASE_URL: postgres.url, REDIS_URL: redis.url }, GATEWAY_ENV)
+
+    await eventually(() => handled().includes(kept), { what: 'the event after the restart' })
+    await wait(HELD_SETTLE_MS)
+    expect(handled().filter(id => id === kept)).toHaveLength(1)
+  }, 180_000)
 
   it('holds a send that waits for its turn while Postgres is down, and sends it once after', async () => {
     const sentTimes = (body: string): number =>

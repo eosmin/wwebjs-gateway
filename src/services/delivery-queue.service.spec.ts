@@ -140,6 +140,38 @@ describe('DeliveryQueueService', () => {
 
       expect(remove).toHaveBeenCalledTimes(1)
     })
+
+    // The repeat of a held run adds the same job id: removing the late one would remove that one too
+    it('leaves a `once` job that lands late where it is', async () => {
+      const { service } = setup()
+      await service.enqueue(JOB)
+      const remove = jest.fn(() => Promise.resolve())
+      let land: (job: { remove: () => Promise<void> }) => void = () => undefined
+      const late = new Promise<{ remove: () => Promise<void> }>(resolve => {
+        land = resolve
+      })
+      opened().add.mockImplementationOnce(() => late as unknown as Promise<void>)
+
+      const outcome = service
+        .enqueue({ ...JOB, deliveryId: 'd2' }, { once: true })
+        .catch((error: unknown) => error)
+      await jest.advanceTimersByTimeAsync(5000)
+      await outcome
+      land({ remove })
+      await jest.advanceTimersByTimeAsync(0)
+
+      expect(remove).not.toHaveBeenCalled()
+    })
+  })
+
+  it('names a `once` job the same every time, still after its delivery', async () => {
+    const { service } = setup()
+
+    await service.enqueue(JOB, { once: true })
+    await service.enqueue(JOB, { once: true })
+
+    const ids = opened().add.mock.calls.map(call => (call[2] as { jobId: string }).jobId)
+    expect(ids).toEqual(['d1_held', 'd1_held'])
   })
 
   it('opens the queue of the deliveries on the shared Redis connection, once', async () => {

@@ -9,7 +9,8 @@ import type { EventEnvelope } from '../types/events.js'
 import { EventBusService } from '../whatsapp/event-bus.service.js'
 
 import type { DeliveryQueueService } from './delivery-queue.service.js'
-import { WebhookDispatcherService } from './webhook-dispatcher.service.js'
+import type { HeldEventQueueService } from './held-event-queue.service.js'
+import { WEBHOOK_LIST_TIMEOUT_MS, WebhookDispatcherService } from './webhook-dispatcher.service.js'
 import type { WebhookMediaService } from './webhook-media.service.js'
 import type { WebhookService } from './webhook.service.js'
 
@@ -50,6 +51,7 @@ function setup(options: { includeRaw?: boolean } = {}) {
   const failUnqueued = jest.fn((_id: string, _error: string) => Promise.resolve())
   const enqueue = jest.fn((_data: unknown, _options?: unknown) => Promise.resolve())
   const fetchInline = jest.fn((_event: EventEnvelope) => Promise.resolve(new Map<string, string>()))
+  const hold = jest.fn((_event: EventEnvelope) => Promise.resolve<'held' | 'full'>('held'))
   const metrics = new MetricsService()
   const config = parseEnv({ ...TEST_ENV, INCLUDE_RAW: String(options.includeRaw ?? true) })
   const service = new WebhookDispatcherService(
@@ -59,11 +61,27 @@ function setup(options: { includeRaw?: boolean } = {}) {
     { create, failUnqueued } as unknown as DeliveriesRepository,
     { enqueue } as unknown as DeliveryQueueService,
     { fetchInline } as unknown as WebhookMediaService,
+    { hold } as unknown as HeldEventQueueService,
     metrics
   )
   service.onModuleInit()
-  return { bus, service, forEvent, create, failUnqueued, enqueue, metrics, fetchInline }
+  return { bus, service, forEvent, create, failUnqueued, enqueue, metrics, fetchInline, hold }
 }
+
+const results = async (ctx: ReturnType<typeof setup>): Promise<Record<string, number>> => {
+  const { values } = await ctx.metrics.metrics.webhookDeliveries.get()
+  return Object.fromEntries(values.map(item => [String(item.labels.result), item.value]))
+}
+
+const unreachable = (): Error => Object.assign(new Error('down'), { name: 'DatabaseDownError' })
+
+const duplicate = (): Error => Object.assign(new Error('twice'), { name: 'DuplicateRowError' })
+
+// The classification of database errors has its own spec; here only what the dispatcher does with it
+jest.mock('../database/db-errors.js', () => ({
+  isUniqueViolation: (error: unknown) =>
+    error instanceof Error && error.name === 'DuplicateRowError'
+}))
 
 // The bus never awaits its subscribers, so the dispatcher is awaited through `dispatch`
 const dispatched = async (
@@ -132,6 +150,8 @@ describe('WebhookDispatcherService', () => {
     try {
       const ctx = setup()
       ctx.forEvent.mockReturnValue(new Promise(() => undefined))
+      // Neither the list nor the queue that would hold the event answers
+      ctx.hold.mockReturnValue(new Promise(() => undefined))
       ctx.bus.publish(event('session_status', { status: 'ready' }))
 
       const draining = ctx.service.drain()
@@ -440,12 +460,147 @@ describe('WebhookDispatcherService', () => {
     expect(JSON.stringify(error.mock.calls)).not.toContain('hunter2')
   })
 
-  it('stays quiet when the webhook list cannot be read, and logs it once', async () => {
-    const ctx = setup()
-    ctx.forEvent.mockRejectedValueOnce(new Error('db down'))
-    await expect(dispatched(ctx, event())).resolves.toBeUndefined()
-    expect(ctx.create).not.toHaveBeenCalled()
-    expect(error).toHaveBeenCalledTimes(1)
+  describe('a webhook list that cannot be read', () => {
+    it('holds the whole event, and says so once', async () => {
+      const ctx = setup()
+      ctx.forEvent.mockRejectedValueOnce(new Error('db down'))
+      const envelope = event()
+      await expect(dispatched(ctx, envelope)).resolves.toBeUndefined()
+      expect(ctx.hold).toHaveBeenCalledWith(envelope)
+      expect(ctx.create).not.toHaveBeenCalled()
+      expect(error).toHaveBeenCalledTimes(1)
+      expect(await results(ctx)).toEqual({ held: 1 })
+    })
+
+    it('holds the event when the read does not answer', async () => {
+      jest.useFakeTimers()
+      const ctx = setup()
+      ctx.forEvent.mockReturnValue(new Promise<Webhook[]>(() => undefined))
+      const dispatching = dispatched(ctx, event())
+      await jest.advanceTimersByTimeAsync(WEBHOOK_LIST_TIMEOUT_MS)
+      await dispatching
+      expect(ctx.hold).toHaveBeenCalledTimes(1)
+      jest.useRealTimers()
+    })
+
+    it.each(['qr', 'code'])('waits as long as a slow read of a %s takes', async name => {
+      jest.useFakeTimers()
+      try {
+        const ctx = setup()
+        let answer: (webhooks: Webhook[]) => void = () => undefined
+        ctx.forEvent.mockReturnValue(new Promise<Webhook[]>(resolve => (answer = resolve)))
+        const dispatching = dispatched(ctx, event(name, { [name]: 'secret-value' }))
+        await jest.advanceTimersByTimeAsync(WEBHOOK_LIST_TIMEOUT_MS * 2)
+        answer([webhook('w1', { events: [name] })])
+        await dispatching
+        expect(ctx.enqueue).toHaveBeenCalledTimes(1)
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+
+    it.each(['qr', 'code'])('does not keep the credential of a %s event', async name => {
+      const ctx = setup()
+      ctx.forEvent.mockRejectedValueOnce(new Error('db down'))
+      await dispatched(ctx, event(name, { [name]: 'secret-value' }))
+      expect(ctx.hold).not.toHaveBeenCalled()
+      expect(await results(ctx)).toEqual({ not_queued: 1 })
+    })
+
+    it('counts the event that no room is left for', async () => {
+      const ctx = setup()
+      ctx.forEvent.mockRejectedValueOnce(new Error('db down'))
+      ctx.hold.mockResolvedValueOnce('full')
+      await dispatched(ctx, event())
+      expect(await results(ctx)).toEqual({ not_queued: 1 })
+    })
+
+    it('counts the event that could not be held, and never logs what it carries', async () => {
+      const ctx = setup()
+      ctx.forEvent.mockRejectedValueOnce(new Error('db down hunter2'))
+      ctx.hold.mockRejectedValueOnce(new Error('redis down hunter2'))
+      await expect(dispatched(ctx, event())).resolves.toBeUndefined()
+      expect(await results(ctx)).toEqual({ not_queued: 1 })
+      expect(JSON.stringify(error.mock.calls)).not.toContain('hunter2')
+      expect(JSON.stringify(error.mock.calls)).not.toContain('hello')
+    })
+  })
+
+  describe('a held event', () => {
+    it('goes to each webhook with an id that is the same on every run', async () => {
+      const ctx = setup()
+      ctx.forEvent.mockResolvedValue([webhook('w1'), webhook('w2')])
+      await expect(ctx.service.fanOut(event())).resolves.toBe('done')
+      await ctx.service.fanOut(event())
+      const ids = ctx.enqueue.mock.calls.map(
+        ([data]) => (data as { deliveryId: string }).deliveryId
+      )
+      expect(ids).toHaveLength(4)
+      expect(ids.slice(2)).toEqual(ids.slice(0, 2))
+      expect(ids[0]).not.toBe(ids[1])
+      expect(ids[0]).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+      )
+      expect(ctx.enqueue.mock.calls[0]?.[1]).toEqual({ inlineMedia: false, once: true })
+    })
+
+    // The read is not the event's to fail: a driver error nobody classified (EHOSTUNREACH, a table
+    // that a restore has not brought back yet) must not spend the attempts of what is waiting
+    it.each([unreachable(), Object.assign(new Error('no route'), { code: 'EHOSTUNREACH' })])(
+      'keeps waiting while the list cannot be read, whatever the error (%s)',
+      async failure => {
+        const ctx = setup()
+        ctx.forEvent.mockRejectedValueOnce(failure)
+        await expect(ctx.service.fanOut(event())).resolves.toEqual({ unread: failure.name })
+        expect(ctx.hold).not.toHaveBeenCalled()
+      }
+    )
+
+    it('goes only to the webhooks that existed when it happened', async () => {
+      const ctx = setup()
+      ctx.forEvent.mockResolvedValue([
+        webhook('older'),
+        // A session deleted and created again under the same id brings webhooks like this one
+        webhook('newer', { sessionId: 'main', createdAt: new Date('2026-01-01T00:00:01Z') })
+      ])
+      await ctx.service.fanOut(event())
+      const to = ctx.create.mock.calls.map(([row]) => (row as { webhookId: string }).webhookId)
+      expect(to).toEqual(['older'])
+    })
+
+    it('is not held back for ever by a row that is never written', async () => {
+      jest.useFakeTimers()
+      try {
+        const ctx = setup()
+        ctx.forEvent.mockResolvedValue([webhook('w1')])
+        ctx.create.mockReturnValue(new Promise(() => undefined))
+        const running = ctx.service.fanOut(event())
+        await jest.advanceTimersByTimeAsync(WEBHOOK_LIST_TIMEOUT_MS)
+        await expect(running).resolves.toBe('done')
+        expect(ctx.enqueue).toHaveBeenCalledTimes(1)
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+
+    it('takes the row a run before this one stored as stored', async () => {
+      const ctx = setup()
+      ctx.forEvent.mockResolvedValue([webhook('w1')])
+      ctx.create.mockRejectedValueOnce(duplicate())
+      await ctx.service.fanOut(event())
+      expect(ctx.enqueue).toHaveBeenCalledTimes(1)
+      expect(await results(ctx)).toEqual({})
+    })
+
+    it('fails, once every webhook was tried, when a job cannot be queued', async () => {
+      const ctx = setup()
+      ctx.forEvent.mockResolvedValue([webhook('w1'), webhook('w2')])
+      ctx.enqueue.mockRejectedValueOnce(new Error('redis down'))
+      await expect(ctx.service.fanOut(event())).rejects.toThrow('redis down')
+      expect(ctx.enqueue).toHaveBeenCalledTimes(2)
+      // The next run sends it: the row stays pending
+      expect(ctx.failUnqueued).not.toHaveBeenCalled()
+    })
   })
 
   it('reads the list again after a write: the cache lives in the webhook service', async () => {

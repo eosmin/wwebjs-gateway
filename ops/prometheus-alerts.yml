@@ -263,6 +263,21 @@ groups:
             Check the consumer endpoint and its answer codes in GET /v1/webhooks/:id/deliveries, fix it, and
             send again what failed with POST /v1/webhooks/:id/deliveries/retry-failed.
 
+      - alert: GatewayWebhookEventsLost
+        expr: increase(gw_webhook_deliveries_total{result="not_queued"}[15m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: Webhook events or deliveries could not be queued
+          description: >-
+            A delivery could not be queued, or an event whose webhooks could not be read was neither
+            dispatched nor held (`not_queued`). A delivery with a row is in the dead letters; an event
+            without one is lost.
+          action: >-
+            Read the error log for the session, event and seq, check Redis and Postgres, and send the dead
+            letters again with POST /v1/webhooks/:id/deliveries/retry-failed.
+
       - alert: GatewayPipelineErrors
         expr: increase(gw_pipeline_errors_total[15m]) > 0
         for: 0m

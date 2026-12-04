@@ -377,6 +377,9 @@ export const envSchema = z
     WEBHOOK_TEST_MAX_PER_MINUTE: count(6, { min: 1 }).describe(
       'Test pings (POST /v1/webhooks/:id/test) a webhook accepts per minute; one more is refused with 429 RATE_LIMITED. Each one is a signed request to the URL of the webhook'
     ),
+    WEBHOOK_HELD_EVENTS_MAX: count(20000, { min: 1 }).describe(
+      'Events held in Redis while their webhooks cannot be read (Postgres down and the list not in memory); one more is lost, counted as not_queued. Each one takes the size of the event'
+    ),
     WEBHOOK_TIMEOUT_MS: count(10000, { min: 1 }).describe(
       'Milliseconds a webhook endpoint has to answer'
     ),

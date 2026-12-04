@@ -22,6 +22,7 @@ import { MetricsService } from './infra/metrics/metrics.service.js'
 import { RedisService } from './infra/redis/redis.service.js'
 import { AuthService } from './services/auth.service.js'
 import { DeliveryProcessor } from './services/delivery.processor.js'
+import { HeldEventProcessor } from './services/held-event.processor.js'
 import { RetentionService } from './services/retention.service.js'
 import { SendQueueService } from './services/send-queue.service.js'
 import { ReconcilerService } from './whatsapp/reconciler.service.js'
@@ -133,6 +134,8 @@ describe('AppModule over HTTP', () => {
       .useValue(sendQueue)
       // Same for the worker of the webhook deliveries: it starts on init and needs a real connection
       .overrideProvider(DeliveryProcessor)
+      .useValue({})
+      .overrideProvider(HeldEventProcessor)
       .useValue({})
       // And for the retention queue, which registers its schedules on init
       .overrideProvider(RetentionService)
@@ -636,6 +639,7 @@ describe('AppModule wiring of the send queue', () => {
     expect(moduleRef.get(SendQueueService)).toBeInstanceOf(SendQueueService)
     expect(moduleRef.get(WatchdogService)).toBeInstanceOf(WatchdogService)
     expect(moduleRef.get(DeliveryProcessor)).toBeInstanceOf(DeliveryProcessor)
+    expect(moduleRef.get(HeldEventProcessor)).toBeInstanceOf(HeldEventProcessor)
     await moduleRef.close()
   })
 })
