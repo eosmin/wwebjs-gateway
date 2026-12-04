@@ -49,21 +49,32 @@ export async function downloadPublicFile(
   const { url, addresses } = await assertPublicHttpUrl(rawUrl, options.policy)
   const send = url.protocol === 'https:' ? httpsRequest : httpRequest
   return new Promise<DownloadedFile>((resolve, reject) => {
+    let answered = false
     const request = send(
       url,
       {
         method: 'GET',
+        // A connection of its own: the shared agent would hand over a pooled socket to wherever an
+        // earlier request went, or send this one through a proxy of the environment, and the pinned
+        // lookup would never run
+        agent: false,
         lookup: pinnedLookup(addresses),
         headers: { accept: '*/*', 'accept-encoding': 'identity' }
       },
       response => {
+        answered = true
         collect(response, options.maxBytes).then(resolve, reject)
       }
     )
     const timer = setTimeout(() => {
       request.destroy(fail(`it took longer than ${options.timeoutMs} ms`))
     }, options.timeoutMs)
-    request.on('close', () => clearTimeout(timer))
+    request.on('close', () => {
+      clearTimeout(timer)
+      // Some exchanges end with neither an answer nor an error (a `101 Switching Protocols` nobody
+      // asked for), and the caller would wait for ever. Once answered, the body decides.
+      if (!answered) reject(fail('the connection closed without an answer'))
+    })
     request.on('error', (error: Error) => {
       reject(error instanceof UnprocessableError ? error : fail('the connection failed'))
     })

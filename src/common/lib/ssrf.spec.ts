@@ -258,6 +258,13 @@ describe('assertPublicHttpUrl', () => {
     'http://[::ffff:169.254.169.254]/',
     'http://[fe80::1]/',
     'http://[fd00:ec2::254]/',
+    // The credentials agent of EKS Pod Identity and the IPv6 metadata server of Google Cloud
+    'http://[fd00:ec2::23]/',
+    'http://[fd20:ce::254]/',
+    // Oracle Cloud over IPv6 and its Classic service, and Scaleway over IPv6
+    'http://[fd00:c1::a9fe:a9fe]/',
+    'http://192.0.0.192/',
+    'http://[fd00:42::42]/',
     'http://[64:ff9b::a9fe:a9fe]/',
     'http://[2002:a9fe:a9fe::1]/',
     // IPv4-translated (SIIT) form of the metadata address
@@ -334,7 +341,12 @@ describe('the addresses no switch and no allowlist opens', () => {
   it.each([
     ['100.100.100.200', '100.64.0.0/10'],
     ['::ffff:100.100.100.200', '100.64.0.0/10'],
-    ['fd00:ec2::254', 'fc00::/7']
+    ['fd00:ec2::254', 'fc00::/7'],
+    ['fd00:ec2::23', 'fc00::/7'],
+    ['fd20:ce::254', 'fd00::/8'],
+    ['fd00:c1::a9fe:a9fe', 'fc00::/7'],
+    ['fd00:42::42', 'fc00::/7'],
+    ['192.0.0.192', '192.0.0.0/24']
   ])('refuses %s even when the allowlist names %s', async (address, cidr) => {
     const open = policy({ privateHostAllowlist: [cidr, 'meta'], resolve: resolveTo(address) })
     await expect(assertPublicHttpUrl('http://meta/', open)).rejects.toBeInstanceOf(ValidationError)
@@ -462,5 +474,34 @@ describe('an allowlist entry that is wrong', () => {
     expect(JSON.stringify(error)).not.toContain('internal-secret')
     expect((error as ValidationError).message).not.toContain('internal-secret')
     expect(JSON.stringify((error as ValidationError).details)).not.toContain('internal-secret')
+  })
+})
+
+// BlockList matches an IPv4 address against an IPv6 rule that spans ::ffff:0:0/96, so an entry the
+// operator wrote for IPv6 would open the private IPv4 ranges too
+describe('an IPv6 entry of the allowlist', () => {
+  it.each(['::/1', '::/80', '::/64'])('%s opens no private IPv4 address', async entry => {
+    for (const address of ['10.0.0.5', '127.0.0.1', '::ffff:10.0.0.5']) {
+      const open = policy({ privateHostAllowlist: [entry], resolve: resolveTo(address) })
+      await expect(assertPublicHttpUrl('http://svc/', open)).rejects.toBeInstanceOf(ValidationError)
+    }
+  })
+
+  it('written inside the mapped block still opens that IPv4 range, and no other', async () => {
+    const open = (address: string) =>
+      assertPublicHttpUrl(
+        'http://svc/',
+        policy({ privateHostAllowlist: ['::ffff:10.0.0.0/104'], resolve: resolveTo(address) })
+      )
+    await expect(open('10.1.2.3')).resolves.toHaveProperty('addresses')
+    await expect(open('192.168.1.1')).rejects.toBeInstanceOf(ValidationError)
+  })
+})
+
+describe('the special-purpose IPv6 ranges', () => {
+  it.each(['100::1', '2001:2::1', '3fff::1', '5f00::1'])('are not public: %s', async address => {
+    await expect(assertPublicHttpUrl(`http://[${address}]/`, policy({}))).rejects.toBeInstanceOf(
+      ValidationError
+    )
   })
 })

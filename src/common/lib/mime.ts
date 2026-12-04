@@ -16,7 +16,7 @@ const SIGNATURES: readonly { mimetype: string; offset: number; bytes: Buffer }[]
 
 const GENERIC_TYPES = new Set(['application/octet-stream', 'binary/octet-stream'])
 
-function sniffMimetype(data: Buffer): string | undefined {
+export function sniffMimetype(data: Buffer): string | undefined {
   const known = SIGNATURES.find(({ offset, bytes }) =>
     data.subarray(offset, offset + bytes.length).equals(bytes)
   )
