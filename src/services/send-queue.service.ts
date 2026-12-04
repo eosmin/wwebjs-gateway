@@ -754,6 +754,7 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
         job.data,
         {
           recordBudgetSpent: at => job.updateData({ ...job.data, budgetSpentAt: at }),
+          leaveLane: (delayMs, waitedMs) => this.leaveForChat(lane, job, token, delayMs, waitedMs),
           markDispatched: async () => {
             // Set first: from the moment the mark may be in Redis the memory guard must see a send
             lane.dispatching = true
@@ -784,7 +785,8 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
       if (error instanceof SendJobYield) {
         await this.stepOut(lane, job, token, this.config.SEND_NOT_READY_RETRY_MS, error.waitedMs)
       }
-      // Held by a cold-only rule: out of the lane until it is due, the next job takes the worker
+      // Held by a cold-only rule: out of the lane until it is due, the next job takes the worker. A
+      // long wait of one chat leaves through `leaveForChat`
       if (error instanceof SendJobDelayed) {
         await this.stepOut(lane, job, token, error.delayMs, error.waitedMs)
       }
@@ -848,6 +850,28 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
       )
       // BullMQ leaves a job that ends with this error where it is
       throw new DelayedError()
+    }
+  }
+
+  // For a job that waits for its own chat: out of the lane if Redis lets it. If not it stays and
+  // waits there, which needs no write; leaving it to the stalled check would fail it in the end
+  private async leaveForChat(
+    lane: Lane,
+    job: Job<SendJobData, SendJobResult>,
+    token: string | undefined,
+    delayMs: number,
+    waitedMs: number
+  ): Promise<void> {
+    const unmoved = job.data
+    try {
+      await this.putAside(job, token, delayMs, waitedMs)
+    } catch (error: unknown) {
+      if (error instanceof DelayedError) throw error
+      // BullMQ keeps the data it failed to write: the wait about to happen must not count twice
+      job.data = unmoved
+      this.logger.warn(
+        `[${lane.sessionId}] Send job ${job.id ?? '?'} waits for its chat in the lane (${toErrorBody(error).code})`
+      )
     }
   }
 
