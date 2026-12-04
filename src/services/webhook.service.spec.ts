@@ -5,6 +5,7 @@ import type { Webhook } from '../database/models.js'
 import type { SessionsRepository } from '../database/repositories/sessions.repository.js'
 import type { WebhooksRepository } from '../database/repositories/webhooks.repository.js'
 
+import type { WebhookBreaker, WebhookPause } from './webhook-breaker.js'
 import {
   WebhookService,
   assertCredentialEventsAllowed,
@@ -48,6 +49,10 @@ function setup(config: Partial<AppConfig> = {}) {
   const sessions = {
     findById: jest.fn(() => Promise.resolve({ id: 'main' }))
   }
+  const breaker = {
+    pauseOf: jest.fn<WebhookPause | null, [string]>(() => null),
+    reset: jest.fn<void, [string]>()
+  }
   const service = new WebhookService(
     {
       // An address literal needs no DNS lookup
@@ -58,9 +63,10 @@ function setup(config: Partial<AppConfig> = {}) {
       ...config
     } as AppConfig,
     webhooks as unknown as WebhooksRepository,
-    sessions as unknown as SessionsRepository
+    sessions as unknown as SessionsRepository,
+    breaker as unknown as WebhookBreaker
   )
-  return { service, webhooks, sessions }
+  return { service, webhooks, sessions, breaker }
 }
 
 const PUBLIC_URL = 'https://8.8.8.8/hook'
@@ -115,6 +121,45 @@ describe('toWebhookDto', () => {
 
     expect(dto).not.toHaveProperty('secret')
     expect(dto).toMatchObject({ id: ID, createdAt: '2026-01-01T00:00:00.000Z', includeRaw: null })
+  })
+})
+
+// What the breaker counted belongs to the webhook as it was when it failed
+describe('the pause of a webhook', () => {
+  const pause: WebhookPause = {
+    since: '2026-01-01T00:00:00.000Z',
+    consecutiveFailures: 20,
+    nextAttemptAt: '2026-01-01T00:01:00.000Z'
+  }
+
+  it('is shown by every answer that describes the webhook', async () => {
+    const { service, breaker } = setup()
+    breaker.pauseOf.mockReturnValue(pause)
+
+    await expect(service.get(ID)).resolves.toMatchObject({ paused: pause })
+    await expect(service.list()).resolves.toMatchObject([{ paused: pause }])
+    expect(service.describe(row()).paused).toEqual(pause)
+  })
+
+  it.each([
+    ['resumed', (service: WebhookService) => service.resume(ID)],
+    ['changed', (service: WebhookService) => service.update(ADMIN, ID, { enabled: true })],
+    ['given a new secret', (service: WebhookService) => service.rotateSecret(ADMIN, ID)],
+    ['deleted', (service: WebhookService) => service.delete(ID)]
+  ])('ends when the webhook is %s', async (_case, act) => {
+    const { service, breaker } = setup()
+
+    await act(service)
+
+    expect(breaker.reset).toHaveBeenCalledWith(ID)
+  })
+
+  it('is not reset by a resume of a webhook that does not exist', async () => {
+    const { service, webhooks, breaker } = setup()
+    webhooks.findById.mockResolvedValue(null)
+
+    await expect(service.resume(ID)).rejects.toBeInstanceOf(NotFoundError)
+    expect(breaker.reset).not.toHaveBeenCalled()
   })
 })
 

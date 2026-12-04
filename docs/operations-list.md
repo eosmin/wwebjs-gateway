@@ -2,7 +2,7 @@
 
 # Operations
 
-157 operations. Each one is a single controller method declared with
+158 operations. Each one is a single controller method declared with
 `@WaOperation`: its REST route, the socket command (when it has one), the OpenAPI document
 ([`openapi.json`](openapi.json)) and the parity matrix ([`parity-matrix.md`](parity-matrix.md))
 all come from that declaration. The scope is what an API key needs to run it (`read`, `send`,
@@ -270,6 +270,7 @@ and `gateway` marks what the library has no counterpart for.
 | `webhooks.get` | `GET /v1/webhooks/{id}` | `webhooks` | REST only | gateway | Get a webhook |
 | `webhooks.list` | `GET /v1/webhooks` | `webhooks` | REST only | gateway | List the webhooks |
 | `webhooks.listDeliveries` | `GET /v1/webhooks/{id}/deliveries` | `webhooks` | REST only | gateway | List the deliveries of a webhook |
+| `webhooks.resume` | `POST /v1/webhooks/{id}/resume` | `webhooks` | REST only | gateway | Resume a paused webhook |
 | `webhooks.retryDelivery` | `POST /v1/webhooks/{id}/deliveries/{deliveryId}/retry` | `webhooks` | REST only | gateway | Retry a delivery |
 | `webhooks.retryFailed` | `POST /v1/webhooks/{id}/deliveries/retry-failed` | `webhooks` | REST only | gateway | Retry the dead letters of a webhook |
 | `webhooks.rotateSecret` | `POST /v1/webhooks/{id}/rotate-secret` | `webhooks` | REST only | gateway | Rotate the secret of a webhook |

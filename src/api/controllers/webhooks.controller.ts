@@ -17,11 +17,7 @@ import { CurrentPrincipal } from '../../common/decorators/auth.decorators.js'
 import type { ErrorCode } from '../../common/errors.js'
 import { type Principal, assertWebhookAccess } from '../../common/principal.js'
 import { WebhookDeliveriesService } from '../../services/webhook-deliveries.service.js'
-import {
-  WebhookService,
-  assertCredentialEventsAllowed,
-  toWebhookDto
-} from '../../services/webhook.service.js'
+import { WebhookService, assertCredentialEventsAllowed } from '../../services/webhook.service.js'
 import {
   CreateWebhookDto,
   CreatedWebhookDto,
@@ -49,7 +45,8 @@ const WEBHOOK_EXAMPLE = {
   enabled: true,
   mediaMode: 'reference',
   includeRaw: null,
-  createdAt: '2026-01-01T00:00:00.000Z'
+  createdAt: '2026-01-01T00:00:00.000Z',
+  paused: null
 }
 
 const SECRET_EXAMPLE = 'whsec_EXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLE00'
@@ -148,7 +145,7 @@ export class WebhooksController {
     @CurrentPrincipal() principal: Principal,
     @Param() { id }: WebhookIdParamsDto
   ): Promise<WebhookDto> {
-    return toWebhookDto(await this.webhooks.requireFor(principal, id))
+    return this.webhooks.describe(await this.webhooks.requireFor(principal, id))
   }
 
   @Patch(':id')
@@ -194,6 +191,28 @@ export class WebhooksController {
   ): Promise<void> {
     await this.webhooks.requireFor(principal, id)
     await this.webhooks.delete(id)
+  }
+
+  @Post(':id/resume')
+  @HttpCode(HttpStatus.OK)
+  @ZodResponse({ type: WebhookDto })
+  @WaOperation({
+    id: 'webhooks.resume',
+    scope: 'webhooks',
+    summary: 'Resume a paused webhook',
+    description:
+      'Ends the pause of the circuit breaker (`paused` in the webhook) and starts its count of failures again. The deliveries it held are tried as their waits end, within about `WEBHOOK_BREAKER_COOLDOWN_MS` and a quarter. The ones already in the dead letters are not queued again: use `retry-failed` for those. A webhook that is not paused is left as it is.',
+    errors: ON_WEBHOOK,
+    examples: { request: null, response: WEBHOOK_EXAMPLE },
+    wwebjs: [],
+    gateway: true
+  })
+  async resume(
+    @CurrentPrincipal() principal: Principal,
+    @Param() { id }: WebhookIdParamsDto
+  ): Promise<WebhookDto> {
+    await this.webhooks.requireFor(principal, id)
+    return this.webhooks.resume(id)
   }
 
   @Post(':id/rotate-secret')

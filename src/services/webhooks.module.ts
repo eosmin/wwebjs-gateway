@@ -7,6 +7,7 @@ import { DeliveryProcessor } from './delivery.processor.js'
 import { HeldEventQueueService } from './held-event-queue.service.js'
 import { HeldEventProcessor } from './held-event.processor.js'
 import { InboundHookService } from './inbound-hook.service.js'
+import { WebhookBreaker } from './webhook-breaker.js'
 import { WebhookDeliveriesService } from './webhook-deliveries.service.js'
 import { WebhookDispatcherService } from './webhook-dispatcher.service.js'
 import { WebhookMediaService } from './webhook-media.service.js'
@@ -17,6 +18,7 @@ import { WebhookService } from './webhook.service.js'
 @Module({
   imports: [WhatsAppModule],
   providers: [
+    WebhookBreaker,
     WebhookService,
     InboundHookService,
     DeliveryQueueService,
