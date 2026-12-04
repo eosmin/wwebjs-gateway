@@ -796,6 +796,33 @@ describe('calls', () => {
     expect(warn).toHaveBeenCalledWith('A drift listener failed (Error)')
   })
 
+  it('tells the call listeners what each call took and how it failed, and survives a listener that throws', async () => {
+    const h = harness()
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation()
+    ready(h)
+    const seen: { operation: string; seconds: number; failure?: string }[] = []
+    h.adapter.onCall(() => {
+      throw new Error('listener bug')
+    })
+    const stop = h.adapter.onCall(call => seen.push(call))
+
+    stub(h.client, 'getChats').mockResolvedValueOnce([])
+    await h.adapter.getChats()
+    stub(h.client, 'getChats').mockRejectedValueOnce(new TypeError('x is undefined'))
+    await expect(h.adapter.getChats()).rejects.toBeInstanceOf(WaOperationError)
+    stop()
+    stub(h.client, 'getChats').mockResolvedValueOnce([])
+    await h.adapter.getChats()
+
+    expect(seen.map(({ operation, failure }) => [operation, failure])).toEqual([
+      ['getChats', undefined],
+      ['getChats', 'PAGE_ERROR']
+    ])
+    for (const call of seen) expect(call.seconds).toBeGreaterThanOrEqual(0)
+    expect(seen[0]).not.toHaveProperty('failure')
+    expect(warn).toHaveBeenCalledWith('A call listener failed (Error)')
+  })
+
   it('returns a sanitized reason when createGroup answers a text, and logs it', async () => {
     const h = harness()
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation()

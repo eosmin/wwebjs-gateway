@@ -191,6 +191,7 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
     // The check comes first, so a deferred job costs no read of the database on each pass.
     if (!this.acquire(webhookId)) {
       await this.moveBack(job, token, () => DEFER_MS + Math.random() * DEFER_MS)
+      this.metrics.metrics.webhookDeliveries.inc({ result: 'deferred' })
       // BullMQ leaves the job in the delayed set, and the attempt does not count
       throw new DelayedError()
     }

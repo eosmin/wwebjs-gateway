@@ -45,6 +45,14 @@ export class InboundHooksRepository {
     return this.prisma.inboundHook.count({ where: { sessionId, revokedAt: null } })
   }
 
+  // The hooks revoked before `cutoff`; one that was never revoked has no date and is never matched
+  async deleteRevokedBefore(cutoff: Date): Promise<number> {
+    const { count } = await this.prisma.inboundHook.deleteMany({
+      where: { revokedAt: { lt: cutoff } }
+    })
+    return count
+  }
+
   // Revoking twice keeps the first date, also when two requests race; null when the hook does not
   // exist
   async revoke(id: string, at: Date): Promise<InboundHook | null> {

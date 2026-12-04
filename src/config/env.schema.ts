@@ -434,7 +434,7 @@ export const envSchema = z
 
     // Retention
     DELIVERY_RETENTION_DAYS: count(14, { min: 1 }).describe(
-      'Days webhook deliveries are kept before they are deleted'
+      'Days webhook deliveries are kept before they are deleted, and revoked inbound hooks after their revocation'
     ),
     MESSAGE_RETENTION_DAYS: count(30, { min: 1 }).describe(
       'Days messages are kept before they are deleted'

@@ -9,6 +9,7 @@ import { Queue } from 'bullmq'
 import type { PrismaService } from '../../src/database/prisma.service.js'
 import type { DeliveriesRepository } from '../../src/database/repositories/deliveries.repository.js'
 import type { IdempotencyRepository } from '../../src/database/repositories/idempotency.repository.js'
+import type { InboundHooksRepository } from '../../src/database/repositories/inbound-hooks.repository.js'
 import type { MessagesRepository } from '../../src/database/repositories/messages.repository.js'
 import type { DeliveryQueueService } from '../../src/services/delivery-queue.service.js'
 import type { RetentionService } from '../../src/services/retention.service.js'
@@ -204,8 +205,30 @@ describe('retention (integration)', () => {
       await messages.upsert(message('old-message', new Date(Date.now() - 31 * DAY)))
       await messages.upsert(message('fresh-message', new Date(Date.now() - 29 * DAY)))
 
+      const { InboundHooksRepository } =
+        await import('../../src/database/repositories/inbound-hooks.repository.js')
+      const hooks: InboundHooksRepository = get(app).get(InboundHooksRepository)
+      const hook = async (name: string, revokedAt: Date | null): Promise<string> => {
+        const row = await db.inboundHook.create({
+          data: { sessionId: session, name, tokenHash: `${session}-${name}`, revokedAt }
+        })
+        return row.id
+      }
+      const longRevoked = await hook('long-revoked', new Date(Date.now() - 15 * DAY))
+      const justRevoked = await hook('just-revoked', new Date(Date.now() - 13 * DAY))
+      // However old, a hook that was never revoked still sends
+      const active = await hook('active', null)
+      await db.inboundHook.update({
+        where: { id: active },
+        data: { createdAt: new Date(Date.now() - 400 * DAY) }
+      })
+
       const result = await get(retention).purgeExpired()
 
+      expect(result.revokedHooks).toBeGreaterThanOrEqual(1)
+      expect(await hooks.findById(longRevoked)).toBeNull()
+      expect(await hooks.findById(justRevoked)).not.toBeNull()
+      expect(await hooks.findById(active)).not.toBeNull()
       expect(result.deliveries).toBeGreaterThanOrEqual(1)
       expect(result.idempotencyKeys).toBeGreaterThanOrEqual(1)
       expect(result.messages).toBeGreaterThanOrEqual(1)

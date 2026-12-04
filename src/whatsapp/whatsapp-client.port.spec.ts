@@ -212,6 +212,7 @@ type GatewayOnlyMethod = Extract<
   | 'getBrowserMemoryBytes'
   | 'onSkipped'
   | 'onDrift'
+  | 'onCall'
   | 'discardAuth'
   | 'lastLogoutReason'
 >

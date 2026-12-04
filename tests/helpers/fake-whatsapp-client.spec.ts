@@ -74,6 +74,7 @@ describe('FakeWhatsAppClient', () => {
         n !== 'onEvent' &&
         n !== 'onSkipped' &&
         n !== 'onDrift' &&
+        n !== 'onCall' &&
         n !== 'lastLogoutReason' &&
         !LIFECYCLE.includes(n)
     )) {
@@ -86,6 +87,7 @@ describe('FakeWhatsAppClient', () => {
           n !== 'onEvent' &&
           n !== 'onSkipped' &&
           n !== 'onDrift' &&
+          n !== 'onCall' &&
           n !== 'lastLogoutReason' &&
           !LIFECYCLE.includes(n)
       )

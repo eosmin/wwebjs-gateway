@@ -119,6 +119,6 @@ Every environment variable the gateway reads. `.env.example` declares the same s
 | `ALLOW_PRIVATE_WEBHOOK_TARGETS` | `true`, `false` | no | `false` | Allow webhook URLs that resolve to private addresses; development only, refused in production |
 | `MEDIA_PRIVATE_HOST_ALLOWLIST` | string | no |  | Comma-separated hosts a send may download media from although they are private. Empty by default and apart from WEBHOOK_PRIVATE_HOST_ALLOWLIST: the media URL comes from the caller of a send, and the file is sent on to a WhatsApp chat, so any host listed here can be read by every key that may send. A range wider than /8 (IPv4) or /7 (IPv6) is refused in production |
 | `CALL_CACHE_SIZE` | integer, 1 or more | no | `50` | Recent calls kept in memory to reject them |
-| `DELIVERY_RETENTION_DAYS` | integer, 1 or more | no | `14` | Days webhook deliveries are kept before they are deleted |
+| `DELIVERY_RETENTION_DAYS` | integer, 1 or more | no | `14` | Days webhook deliveries are kept before they are deleted, and revoked inbound hooks after their revocation |
 | `MESSAGE_RETENTION_DAYS` | integer, 1 or more | no | `30` | Days messages are kept before they are deleted |
 | `STORE_MESSAGE_BODIES` | `true`, `false` | no | `true` | Store the text of messages, not only their metadata |
