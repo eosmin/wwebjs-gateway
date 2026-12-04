@@ -1,4 +1,4 @@
-# ADR 0032: the delivery headers are signed with a second signature
+# ADR 0031: the delivery headers are signed with a second signature
 
 Status: Accepted (2026-12-04)
 
