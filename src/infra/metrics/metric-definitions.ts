@@ -110,8 +110,14 @@ export const METRIC_DEFINITIONS = {
   webhookDeliveries: {
     name: 'gw_webhook_deliveries_total',
     type: 'counter',
-    help: "Webhook deliveries, by result: each attempt's outcome (`success`; `retry`, failed and will be tried again; `failed`, failed for the last time; `dropped`, the job ended without an attempt because its webhook is gone or disabled or the delivery was already made), `deferred` (the webhook was at WEBHOOK_MAX_CONCURRENT_PER_WEBHOOK, so the job went back to the queue without an attempt; one job can be counted many times), `unlogged` (no row could be stored), `held` (an event, whatever its webhooks, kept because the list of webhooks could not be read), `not_queued` (the job could not be queued, or an event could neither be dispatched nor held) and `swept` (a pending row with no job to run it was sent to the dead letters by the retention sweep).",
+    help: "Webhook deliveries, by result: each attempt's outcome (`success`; `retry`, failed and will be tried again; `failed`, failed for the last time; `dropped`, the job ended without an attempt because its webhook is gone or disabled, the delivery was already made or is a dead letter, it was held too long by a paused webhook, or its credential expired while it waited), `deferred` (the webhook was at WEBHOOK_MAX_CONCURRENT_PER_WEBHOOK, so the job went back to the queue without an attempt; one job can be counted many times), `unlogged` (no row could be stored), `held` (an event, whatever its webhooks, kept because the list of webhooks could not be read), `not_queued` (the job could not be queued, or an event could neither be dispatched nor held) and `swept` (a pending row with no job to run it was sent to the dead letters by the retention sweep).",
     labels: ['result']
+  },
+  webhookPauses: {
+    name: 'gw_webhook_pauses_total',
+    type: 'counter',
+    help: 'Pauses of a webhook by its circuit breaker: one when WEBHOOK_BREAKER_THRESHOLD attempts in a row failed, and one more each time the try that follows a pause fails too.',
+    labels: []
   },
   webhookDurationSeconds: {
     name: 'gw_webhook_duration_seconds',

@@ -155,6 +155,7 @@ export const REST_ONLY_OPERATIONS: Readonly<Record<string, string>> = {
   'webhooks.update': HOOKS,
   'webhooks.delete': HOOKS,
   'webhooks.rotateSecret': HOOKS,
+  'webhooks.resume': HOOKS,
   'webhooks.test': HOOKS,
   'webhooks.listDeliveries': HOOKS,
   'webhooks.retryFailed': HOOKS,
