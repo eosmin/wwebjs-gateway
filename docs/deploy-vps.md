@@ -21,13 +21,36 @@ restore it, read [backup-restore](backup-restore.md).
 
 ## The image
 
-The `Dockerfile` builds a Debian (`bookworm-slim`) image with Node 24.20.0, runs as the non-root user
-`node`, listens on port 3000 and sets `NODE_ENV=production`. Its `HEALTHCHECK` calls `GET /health`.
-`docker-entrypoint.sh` requires `DATABASE_URL`, runs `prisma migrate deploy`, and then starts the gateway
-with `exec`, so the gateway is PID 1 and receives `SIGTERM`.
+The `Dockerfile` builds a Debian (`bookworm-slim`) image with Node 24.20.0, Chromium, `ffmpeg` and the
+Liberation fonts. It runs as the non-root user `node`, listens on port 3000 and sets
+`NODE_ENV=production` and `PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium`. Its `HEALTHCHECK` calls
+`GET /health` on `PORT`. `/data` is declared as a volume: mount your own there, or Docker creates an
+anonymous one that a new container does not take over.
 
-**The image does not include a browser yet** (the Dockerfile says so in its first lines; Chromium is part of
-step 11.1). Until it does, a session started from this image cannot start.
+Process 1 is `tini`. `docker-entrypoint.sh` requires `DATABASE_URL`, runs `prisma migrate deploy`, and
+then starts the gateway with `exec`, so `SIGTERM` reaches the gateway and starts its graceful shutdown. A
+stop during a migration waits for the migration to end and starts nothing. Give the container a grace
+period above 30 seconds (`docker stop --timeout 40`, `stop_grace_period` in compose).
+
+The browser runs without its own sandbox, so the container is the boundary
+([ADR 0027](adr/0027-the-container-is-the-boundary-of-the-browser.md)). Run it with the least it needs;
+CI runs the image this way:
+
+```bash
+docker run --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+  -v gateway-data:/data …
+```
+
+The Debian packages, Chromium among them, are installed while the image is built, and Docker reuses
+those layers from its cache. Pass the week as a build argument, as CI does, so a build gets the fixes
+published since the last one:
+
+```bash
+docker build --build-arg APT_CACHE_BUST="$(date -u +%G-W%V)" .
+```
+
+Never add `--privileged`, capabilities, the Docker socket or a folder of the host, and restrict the
+outgoing traffic where you can.
 
 ## Configuration
 
@@ -77,7 +100,6 @@ These are the pieces the plan assigns to step 11, and the reason this guide stay
 
 | Missing                                              | Step   |
 | ---------------------------------------------------- | ------ |
-| A browser in the image, and the hardened image        | 11.1   |
 | `docker-compose.prod.yml` (the dev compose is for a development machine only: default credentials, ports on the loopback) | 11.4 |
 | The `deploy/` files (reverse proxy configuration, backup script) and this guide verified end to end on a real server | 11.5 |
 | Publishing the image from CI and tagging it            | 11.6   |

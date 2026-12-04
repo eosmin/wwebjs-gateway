@@ -59,9 +59,17 @@ the repository has not verified any.
 
 | Missing                                                                    | Step                         |
 | -------------------------------------------------------------------------- | ---------------------------- |
-| A browser in the image, and the hardened image                              | 11.1                         |
 | The deployment files and this guide verified end to end on a real deployment | 11.5                        |
 | Publishing the image from CI                                               | 11.6                         |
 | The choice of host                                                         | The owner, `docs/TDD.md` §11 |
 
-Until the image has a browser, a session started from it cannot start.
+## Open questions about this platform
+
+Neither has been tried on a deployment; step 11.5 settles both before this guide can be followed.
+
+- The `Dockerfile` declares `VOLUME /data`. Users of the platform report on its forum that its builder
+  refuses a `Dockerfile` with a `VOLUME` instruction.
+- The platform's documentation says its volumes are mounted as `root`, and the image runs as `node`, so
+  the gateway would refuse to start on a folder it cannot write. The documented way out,
+  `RAILWAY_RUN_UID=0`, runs the gateway and its browser, which has no sandbox, as `root`
+  ([ADR 0027](adr/0027-the-container-is-the-boundary-of-the-browser.md)).
