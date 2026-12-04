@@ -23,6 +23,8 @@ const ERROR_LOG_INTERVAL_MS = 30_000
 export class RedisService implements OnModuleInit, OnApplicationShutdown {
   private readonly logger = new Logger(RedisService.name)
   private readonly connections = new Set<Redis>()
+  // Where the duplicates of the task in `collectDuplicates` are noted
+  private collecting: Redis[] | undefined
   // The shared connection for ordinary commands
   readonly client: Redis
 
@@ -75,6 +77,28 @@ export class RedisService implements OnModuleInit, OnApplicationShutdown {
     return this.keep(connection, onError)
   }
 
+  // Runs `task` and also returns the duplicates made while it ran. BullMQ duplicates the connection
+  // of a worker inside its constructor, and keeps no way to reach the copy: whoever closes that worker
+  // for good hands it to `release`.
+  collectDuplicates<T>(task: () => T): { result: T; duplicates: Redis[] } {
+    const duplicates: Redis[] = []
+    const outer = this.collecting
+    this.collecting = duplicates
+    try {
+      return { result: task(), duplicates }
+    } finally {
+      this.collecting = outer
+    }
+  }
+
+  // Ends a connection that nobody uses any more and forgets it. A worker closed by force can still
+  // ask it to connect again afterwards, so that is answered with another disconnect.
+  release(connection: Redis): void {
+    if (connection === this.client || !this.connections.delete(connection)) return
+    connection.on('connecting', () => connection.disconnect())
+    connection.disconnect()
+  }
+
   // Every duplicate is closed at shutdown too. BullMQ duplicates a connection for the blocking
   // commands of a worker, and a worker closed by force (a stuck job, a frozen Redis) can reconnect
   // that duplicate after its close, with nobody left to end it.
@@ -85,6 +109,7 @@ export class RedisService implements OnModuleInit, OnApplicationShutdown {
     connection.duplicate = override => {
       const copy = duplicate(override)
       copy.on('error', onError)
+      this.collecting?.push(copy)
       return this.keep(copy, onError)
     }
     this.connections.add(connection)
