@@ -212,6 +212,7 @@ describe('ops/prometheus-alerts.yml', () => {
       'gw_events_total',
       'gw_sessions',
       'gw_wa_web_build_info',
+      'gw_wa_call_hook_missing',
       'gw_send_queue_depth',
       'gw_http_requests_total',
       'gw_webhook_deliveries_total',

@@ -19,6 +19,8 @@ suppression list and only then reads the list; while it cannot finish, it allows
 the same on its retry and on `ready`. A stored message the policy has not seen needs no copy: the dispatch
 also reads the pending ones of its chat. At most 10 000 entries wait per session.
 
+When an entry is made, and where it goes without Redis, changed in ADR 0036.
+
 ## Consequences
 
 - A contact who asked to stop during an outage gets no send after it, across restarts too (Redis AOF).

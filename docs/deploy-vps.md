@@ -102,23 +102,82 @@ What the file does:
 
 - **Unhealthy is a state, not an action:** Docker does not restart the container for it, and nothing
   notifies you. Watch `deploy/compose.sh ps`, or `/ready` and the disk from your own monitoring.
-- **Sizing `REDIS_MAXMEMORY`:** well above `SEND_QUEUE_MAX_BYTES_TOTAL` (256 MiB by default), with room
-  for the deliveries, which have no byte budget. Leave the host memory for the browsers, PostgreSQL and
-  the copy Redis makes while it rewrites its AOF.
+- **Sizing `REDIS_MAXMEMORY`:** well above `SEND_QUEUE_MAX_BYTES_TOTAL` plus
+  `WEBHOOK_QUEUE_MAX_BYTES_TOTAL` (256 MiB each by default), with room for what has no byte budget
+  (finished jobs, held events). Leave the host memory for the browsers, PostgreSQL and the copy Redis
+  makes while it rewrites its AOF.
 - **`POSTGRES_PASSWORD`** is applied when the database is created. Changing the file later does not change
   the database: run `ALTER ROLE gateway PASSWORD …` too.
-- **Outgoing traffic is not restricted:** Compose cannot filter by destination, and the browser can reach
-  whatever the container can, including the metadata address of a cloud server (`169.254.169.254`) and
-  private networks around the server, and the services of the server itself. Close them in the firewall:
-  traffic that is forwarded (the metadata address, other machines) in the `DOCKER-USER` chain of iptables
-  or at the provider, and traffic to the server itself, which `DOCKER-USER` never sees, in `INPUT` (deny
-  what arrives from the Docker bridges).
+- **Outgoing traffic** is not restricted by Compose: it cannot filter by destination. The server does it,
+  see the next section.
 - **Never** run `deploy/compose.sh down --volumes` unless you mean to delete the saved logins, the
   database and the queues.
 
 `scripts/smoke-compose.sh <image>` brings both compose files up with a built image, in projects of its own
 that it removes afterwards, and runs a backup and a restore of the production one; CI runs it on every
 pull request.
+
+## Filtering the outgoing traffic
+
+The browser of a session reaches whatever its container can, including the metadata address of a cloud
+server (`169.254.169.254`, which hands out credentials), the private networks around the server and the
+services of the server itself. Close them before real traffic
+([ADR 0037](adr/0037-filter-the-outgoing-traffic-on-the-server.md)).
+
+**First, see that something is there to close.** With the stack up and no rule installed, run the probes
+below: a target that does not answer now proves nothing later.
+
+```bash
+# host port: a port that listens on the server (SSH here); the address is the public one of the server
+probe() {
+  deploy/compose.sh exec -T api node -e "require('node:net').connect({ host: '$1', port: $2, timeout: 3000 })
+    .on('connect', () => { console.log('OPEN'); process.exit() })
+    .on('timeout', () => { console.log('closed'); process.exit() })
+    .on('error', () => { console.log('closed'); process.exit() })"
+}
+probe 169.254.169.254 80      # on a cloud server with a metadata service
+probe SERVER_ADDRESS 22       # the server itself
+probe PRIVATE_ADDRESS PORT    # a machine of a private network, if there is one
+```
+
+Then install the rules. Root runs the script from a copy of its own, never from the checkout:
+
+```bash
+sudo install -o root -g root -m 755 deploy/egress-firewall.sh /usr/local/sbin/wwebjs-egress-firewall
+sudo cp deploy/egress-firewall.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now egress-firewall
+sudo wwebjs-egress-firewall check      # once the stack is up
+```
+
+Run the probes again: each must now answer `closed`.
+
+| What leaves | Rule |
+| --- | --- |
+| Public addresses (WhatsApp, webhooks, media) | open |
+| Private, shared and reserved IPv4 ranges, the same the SSRF guard refuses | refused, unless `EGRESS_ALLOW` names the target |
+| Metadata and link-local addresses | refused, whatever `EGRESS_ALLOW` says |
+| Anything new towards the server itself | refused, unless `EGRESS_ALLOW` names the target; the reverse proxy still reaches the gateway |
+| PostgreSQL and Redis of the stack | open: the gateway needs them |
+| DNS, port 53, to the resolvers of the server | open |
+| IPv6 | refused: the networks of the stack have none |
+
+- Settings go in `/etc/wwebjs-gateway/egress.env`, one `NAME=value` per line; the script reads that file
+  itself, at boot and by hand, and refuses a line it does not know.
+- **Apply a changed setting** with `sudo systemctl reload egress-firewall`. Never `restart` or `stop` the
+  unit unless you mean to restart or stop Docker, and every session with it.
+- **`EGRESS_ALLOW`** is a space separated list of `address[/prefix][:port]`. A private webhook receiver or
+  media host needs it **and** the allowlist of the gateway (`WEBHOOK_PRIVATE_HOST_ALLOWLIST`,
+  `MEDIA_PRIVATE_HOST_ALLOWLIST`); so does a `PROXY_URL` on a private address. Addresses only, no names.
+- **`EGRESS_DNS`** lists the resolvers. Unset, they are read from the server as Docker does. If containers
+  cannot resolve names after the rules are in place, set it.
+- The unit runs before Docker, and Docker does not start while it fails. The addresses of the resolvers are
+  read at that moment: set `EGRESS_DNS` if the server learns them later.
+- Run `check` after an upgrade of Docker, a change of the firewall of the server and a reboot. It fails when
+  another tool has put a rule above the jumps; `reload` puts them first again.
+- **Not closed:** the gateway container still reaches PostgreSQL and Redis, over their own network: both ask
+  for a password, which a taken-over gateway holds.
+- After an update of the checkout, `install` the script again and `reload`.
 
 ## Backups
 
@@ -203,7 +262,7 @@ queued count as having no job in the first sweep after the update ([webhooks](we
 | Missing                                                                       | Step   |
 | ----------------------------------------------------------------------------- | ------ |
 | This guide, the backup and the restore verified end to end on a real server   | 11.5   |
-| Firewall rules for the outgoing traffic of the gateway, shipped and verified  | 11.5   |
+| The firewall of the outgoing traffic, verified on a real server               | 11.5   |
 | Publishing the image from CI and tagging it                                   | 11.6   |
 | The choice of host                                                            | The owner, `docs/TDD.md` §11 |
 

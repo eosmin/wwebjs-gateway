@@ -149,10 +149,18 @@ services:
         condition: service_healthy
 
 networks:
+  # The bridges have fixed names: deploy/egress-firewall.sh filters what leaves through them, and its
+  # rules must hold when Compose creates a network again (ADR 0037)
   # No route out: PostgreSQL and Redis talk to the gateway only
   backend:
     internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: ${GATEWAY_BACKEND_BRIDGE:-gw-backend}
   edge:
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: ${GATEWAY_EDGE_BRIDGE:-gw-edge}
 
 volumes:
   postgres-data:

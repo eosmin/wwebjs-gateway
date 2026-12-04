@@ -204,6 +204,7 @@ export class FakeWhatsAppClient implements WhatsAppClientPort {
   readonly resetState = this.stub('resetState', () => undefined)
   readonly getState = this.stub('getState', () => (this.connected ? 'CONNECTED' : null))
   readonly getWWebVersion = this.stub('getWWebVersion', () => '2.3000.0')
+  readonly hasCallHook = this.stub('hasCallHook', () => true)
   // What a test says the page wrote as the reason of its logout
   logoutReason: string | undefined
   lastLogoutReason(): string | undefined {

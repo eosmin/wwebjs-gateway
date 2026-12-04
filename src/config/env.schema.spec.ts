@@ -66,6 +66,8 @@ const DEFAULTS = {
   SEND_QUEUE_MAX_TOTAL: 2000,
   SEND_QUEUE_MAX_BYTES_PER_SESSION: 134217728,
   SEND_QUEUE_MAX_BYTES_TOTAL: 268435456,
+  WEBHOOK_QUEUE_MAX_BYTES_PER_WEBHOOK: 67108864,
+  WEBHOOK_QUEUE_MAX_BYTES_TOTAL: 268435456,
   SEND_ENQUEUE_TIMEOUT_MS: 5000,
   MEDIA_FETCH_TIMEOUT_MS: 30000,
   CONVERSATION_WINDOW_HOURS: 24,
@@ -290,6 +292,14 @@ describe('envSchema', () => {
     [
       'a byte budget of a session that cannot hold the largest media',
       { MAX_MEDIA_BYTES: '3000000', SEND_QUEUE_MAX_BYTES_PER_SESSION: '4000000' }
+    ],
+    [
+      'a total delivery budget smaller than the one of a webhook',
+      { WEBHOOK_QUEUE_MAX_BYTES_PER_WEBHOOK: '2000', WEBHOOK_QUEUE_MAX_BYTES_TOTAL: '1000' }
+    ],
+    [
+      'a delivery budget of a webhook that cannot hold the largest inline file',
+      { WEBHOOK_INLINE_MEDIA_MAX_BYTES: '3000000', WEBHOOK_QUEUE_MAX_BYTES_PER_WEBHOOK: '4000000' }
     ],
     ['an enqueue timeout of 0', { SEND_ENQUEUE_TIMEOUT_MS: '0' }],
     ['a negative connection timeout', { HTTP_CONNECTION_TIMEOUT_MS: '-1' }],

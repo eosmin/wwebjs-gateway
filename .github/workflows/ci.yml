@@ -263,3 +263,7 @@ jobs:
       # asked of the running containers, and a stop that ends cleanly (steps 11.3 and 11.4)
       - name: The compose stacks come up healthy
         run: bash scripts/smoke-compose.sh wwebjs-gateway:ci
+      # The firewall of the server for the browser (ADR 0037), tried with real packets inside
+      # containers of its own: no rule of the runner changes
+      - name: The egress rules close what the browser must not reach
+        run: bash scripts/smoke-egress.sh

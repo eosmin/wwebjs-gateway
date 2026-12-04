@@ -15,7 +15,7 @@ import { ActivityRecorder } from './event-pipeline.activity.js'
 import { RedisParkedFollowers, type ParkedFollowers } from './event-pipeline.parked.js'
 import { SeqAllocator } from './event-pipeline.seq-allocator.js'
 import { EventSequencer } from './event-pipeline.sequencer.js'
-import { SessionEventPipeline } from './event-pipeline.session.js'
+import { SessionEventPipeline, type HeldRelease } from './event-pipeline.session.js'
 import type { WhatsAppClientPort } from './whatsapp-client.port.js'
 
 // How long a message-bearing event is remembered to drop its repeats
@@ -39,8 +39,8 @@ const SHUTDOWN_FLUSH_TIMEOUT_MS = 5000
 export interface IncomingPolicyHook {
   // True when it suppressed the chat
   handle(sessionId: string, chatId: string, text: string): Promise<boolean>
-  // Remembers a message `handle` could not take
-  hold(sessionId: string, chatId: string, text: string): Promise<void>
+  // Remembers a message the database does not have yet. The function it may answer with forgets it
+  hold(sessionId: string, chatId: string, text: string): Promise<HeldRelease | undefined>
   // Makes the policy see what is held
   settle(sessionId: string): Promise<void>
 }

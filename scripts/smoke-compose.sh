@@ -22,8 +22,10 @@ export REDIS_PORT=${REDIS_PORT:-16379}
 export APT_CACHE_BUST=smoke
 # Compose lets a variable of the shell win over the env file: the stacks get what is written below
 unset PUBLIC_BASE_URL ADMIN_API_KEY METRICS_TOKEN POSTGRES_PASSWORD REDIS_PASSWORD REDIS_MAXMEMORY \
-  DATA_MIN_FREE_MB BACKUP_OFFBOX_TARGET BACKUP_KEEP_DAYS
+  DATA_MIN_FREE_MB GATEWAY_EDGE_BRIDGE GATEWAY_BACKEND_BRIDGE BACKUP_OFFBOX_TARGET BACKUP_KEEP_DAYS
 env_file=.env.production.local
+# Bridges of its own, never those of a real stack on this machine: an interface name has 15 characters
+bridge=smk-$(printf '%s' "$prefix" | cksum | cut -d' ' -f1 | cut -c1-8)
 
 # This script writes that file and removes it: one that is already there holds somebody's secrets. It is
 # taken at once and without overwriting, so it is ours from here on
@@ -41,6 +43,8 @@ METRICS_TOKEN=$metrics_token
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
 REDIS_PASSWORD=$(openssl rand -hex 24)
 REDIS_MAXMEMORY=256mb
+GATEWAY_EDGE_BRIDGE=$bridge-e
+GATEWAY_BACKEND_BRIDGE=$bridge-b
 EOF
 
 dev=(docker compose -p "$prefix-dev" -f docker-compose.yml)
@@ -112,6 +116,13 @@ if ! grep -q NOAUTH <<<"$refusal"; then
   echo "Redis answered without a password: $refusal" >&2
   exit 1
 fi
+
+# The bridges carry the names the firewall of the server filters
+for network in edge backend; do
+  named=$(docker network inspect --format '{{index .Options "com.docker.network.bridge.name"}}' \
+    "$prefix-prod_$network")
+  test "$named" = "$bridge-${network:0:1}"
+done
 
 # PostgreSQL and Redis have no way out: their network has no route beyond itself
 routes=$("${prod[@]}" exec -T redis ip route)

@@ -177,7 +177,7 @@ export const envSchema = z
       .regex(/^2\.3000\.\d{1,20}$/, 'Not a WhatsApp Web build such as 2.3000.1054292354')
       .optional()
       .describe(
-        'The WhatsApp Web build last checked with a real account (for example 2.3000.1054292354). A session that runs another build logs a warning when it becomes ready; nothing else changes. Unset means no comparison'
+        'The WhatsApp Web build last checked with a real account (for example 2.3000.1054292354). A session that runs another build logs a warning when it becomes ready and is marked in GET /v1/system/info; nothing else changes. Unset means no comparison'
       ),
     WWEB_VERSION_STRICT: flag(true).describe(
       'Fail the session start when the pinned WhatsApp Web version cannot be loaded, instead of running the live latest build'
@@ -425,6 +425,12 @@ export const envSchema = z
     WEBHOOK_INLINE_MEDIA_MAX_BYTES: count(5242880).describe(
       'Largest media in bytes a webhook carries inline; larger media goes by URL'
     ),
+    WEBHOOK_QUEUE_MAX_BYTES_PER_WEBHOOK: count(67108864, { min: 1 }).describe(
+      'Bytes the deliveries of one webhook may take in Redis while they wait or run, inline media included; past it a delivery goes without its file, and then to the dead letters. At least what a file of WEBHOOK_INLINE_MEDIA_MAX_BYTES takes'
+    ),
+    WEBHOOK_QUEUE_MAX_BYTES_TOTAL: count(268435456, { min: 1 }).describe(
+      'Bytes the deliveries of all the webhooks together may take in Redis while they wait or run. Keep the maxmemory of Redis well above this and SEND_QUEUE_MAX_BYTES_TOTAL together'
+    ),
     WEBHOOK_PRIVATE_HOST_ALLOWLIST: list()
       .refine(items => items.every(isValidAllowlistEntry), {
         message: 'Every entry must be a hostname, an IP address or a CIDR such as 10.0.0.0/8'
@@ -543,6 +549,20 @@ export const envSchema = z
     path: ['SEND_QUEUE_MAX_BYTES_PER_SESSION'],
     error: 'must hold a send of MAX_MEDIA_BYTES: its base64 (4/3 of it) plus 1 MiB'
   })
+  .refine(env => env.WEBHOOK_QUEUE_MAX_BYTES_TOTAL >= env.WEBHOOK_QUEUE_MAX_BYTES_PER_WEBHOOK, {
+    path: ['WEBHOOK_QUEUE_MAX_BYTES_TOTAL'],
+    error: 'must not be smaller than WEBHOOK_QUEUE_MAX_BYTES_PER_WEBHOOK'
+  })
+  // Otherwise a file within the inline limit would never be queued
+  .refine(
+    env =>
+      env.WEBHOOK_QUEUE_MAX_BYTES_PER_WEBHOOK >=
+      largestSendBytes(env.WEBHOOK_INLINE_MEDIA_MAX_BYTES),
+    {
+      path: ['WEBHOOK_QUEUE_MAX_BYTES_PER_WEBHOOK'],
+      error: 'must hold a file of WEBHOOK_INLINE_MEDIA_MAX_BYTES: its base64 (4/3 of it) plus 1 MiB'
+    }
+  )
   .refine(env => env.HTTP_HEADERS_TIMEOUT_MS <= env.HTTP_REQUEST_TIMEOUT_MS, {
     path: ['HTTP_HEADERS_TIMEOUT_MS'],
     error: 'must not be longer than HTTP_REQUEST_TIMEOUT_MS'

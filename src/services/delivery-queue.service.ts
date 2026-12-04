@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 import { Inject, Injectable, Logger, type OnModuleDestroy } from '@nestjs/common'
-import { type JobType, Queue } from 'bullmq'
+import { type Job, type JobType, Queue } from 'bullmq'
 import { z } from 'zod'
 
 import { WhatsAppError } from '../common/errors.js'
@@ -11,7 +11,8 @@ import type { AppConfig } from '../config/env.schema.js'
 import { closeQueue } from '../infra/redis/bullmq-close.js'
 import { RedisService } from '../infra/redis/redis.service.js'
 
-import { REDACTED_EVENTS } from './webhook-payload.js'
+import { DeliveryLedger, type PendingJob } from './delivery-ledger.js'
+import { REDACTED_EVENTS, withoutFiles } from './webhook-payload.js'
 
 // One queue for every webhook: the retries of a delivery are BullMQ attempts of one job, and a
 // receiver that is down only slows its own deliveries down, not the sends (those have lanes of their own)
@@ -25,6 +26,29 @@ export class QueueUnconfirmedError extends Error {
     this.name = 'QueueUnconfirmedError'
   }
 }
+
+// The budget of the queue has no room for the job: nothing was added
+export class DeliveryQueueFullError extends Error {
+  constructor() {
+    super(
+      'The delivery queue has no room for this delivery (WEBHOOK_QUEUE_MAX_BYTES_PER_WEBHOOK, WEBHOOK_QUEUE_MAX_BYTES_TOTAL)'
+    )
+    this.name = 'DeliveryQueueFullError'
+  }
+}
+
+// How a job went in: whole, or with the file left to its `downloadUrl` to fit the budget
+export type EnqueueOutcome = 'queued' | 'queued_without_file'
+
+interface Admitted {
+  data: DeliveryJobData
+  // False when the room of the job was taken before: the repeat of a held run
+  reserved: boolean
+}
+
+const PING_EVENT = 'ping'
+// A refusal is decided on a read of Redis at most this old
+const REREAD_MIN_MS = 1000
 
 const EVENT_NAME = /^[a-z][a-z0-9_]{0,63}$/
 
@@ -78,8 +102,9 @@ const STATE_GROUPS: readonly (readonly [JobType[], DeliveryJobState])[] = [
   [['failed'], 'failed']
 ]
 const PAGE_SIZE = 500
-// The id of a job is `<deliveryId>_<random>`: BullMQ forbids ':' and integers in a custom id, and
-// neither a uuid nor '_' is either
+// The id of a job is `<deliveryId>_<random>_<webhookId>`: BullMQ forbids ':' and integers in a
+// custom id, and neither a uuid nor '_' is either. The webhook is in it so the bytes of its jobs can
+// be told apart without loading them
 const JOB_ID_SEPARATOR = '_'
 const ONCE_ID = 'held'
 
@@ -88,6 +113,15 @@ const deliveryIdOf = (jobId: string): string | undefined => {
   const end = jobId.indexOf(JOB_ID_SEPARATOR)
   return end > 0 ? jobId.slice(0, end) : undefined
 }
+
+// Undefined for the id of a job queued before ids named the webhook
+const webhookIdOf = (jobId: string): string | undefined => jobId.split(JOB_ID_SEPARATOR)[2]
+
+// What a job takes of the budget: the bytes of its data as Redis stores it
+const pendingJob = (data: DeliveryJobData): PendingJob => ({
+  webhookId: data.webhookId,
+  bytes: Buffer.byteLength(JSON.stringify(data))
+})
 
 // `returnvalue` is stored as JSON
 const readOutcome = (raw: unknown): DeliveryOutcome | undefined => {
@@ -121,6 +155,14 @@ export class DeliveryQueueService implements OnModuleDestroy {
   // last read of the queue began (see `requeuedSinceRead`)
   private readonly requeueing = new Set<string>()
   private requeued = new Set<string>()
+  // The bytes of the jobs that have not ended, and the jobs whose add has not answered yet
+  private readonly ledger = new DeliveryLedger()
+  private readonly adding = new Set<string>()
+  private reading: Promise<void> | undefined
+  // Whether the ledger was read from Redis at all (not until the first delivery), and when a read
+  // was last started, whatever came of it
+  private loaded = false
+  private triedAt = 0
 
   constructor(
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -134,33 +176,47 @@ export class DeliveryQueueService implements OnModuleDestroy {
   // the delivery gets no second one.
   // `unlogged` says the delivery has no row: there is no dead letter to retry from, so a job that
   // lands late is the only copy of the event and is sent.
+  // The queue is bounded in bytes, per webhook and in all: a job that does not fit goes without its
+  // file, and one that still does not is refused (`DeliveryQueueFullError`), except an `unlogged`
+  // one. A ping and a credential are small and short-lived, and are never held back.
   async enqueue(
     data: DeliveryJobData,
     options: { inlineMedia?: boolean; once?: boolean; unlogged?: boolean } = {}
-  ): Promise<void> {
+  ): Promise<EnqueueOutcome> {
     // `deliveryIdOf` splits the id of the job at the first separator
     if (data.deliveryId === '' || /[_:]/.test(data.deliveryId)) {
       throw new Error('The delivery id cannot be used in the id of a job')
     }
     // The add of a job would wait in the offline queue of the connection and go out when Redis is back,
     // long after the caller was told it failed (the delivery is marked failed and the job runs anyway)
-    if (this.redis.client.status !== 'ready') {
-      throw new Error('The delivery queue (Redis) is not connected')
-    }
+    this.assertConnected()
     const credential = REDACTED_EVENTS.includes(data.envelope.event)
     const failedKept = credential
       ? CREDENTIAL_KEPT_SECONDS
       : options.inlineMedia === true
         ? INLINE_FAILED_KEPT_SECONDS
         : FAILED_KEPT_SECONDS
-    const jobId = `${data.deliveryId}${JOB_ID_SEPARATOR}${options.once === true ? ONCE_ID : randomUUID()}`
-    const adding = this.open().add(DELIVER_JOB_NAME, data, {
+    const jobId = [
+      data.deliveryId,
+      options.once === true ? ONCE_ID : randomUUID(),
+      data.webhookId
+    ].join(JOB_ID_SEPARATOR)
+    const admitted = await this.admit(jobId, data, {
+      exempt: credential || data.envelope.event === PING_EVENT,
+      once: options.once === true,
+      unlogged: options.unlogged === true
+    })
+    // Asked again: the budget may have had to be read, and the connection can drop meanwhile
+    if (this.redis.client.status !== 'ready' && admitted.reserved) this.release(jobId)
+    this.assertConnected()
+    const adding = this.open().add(DELIVER_JOB_NAME, admitted.data, {
       jobId,
       attempts: this.config.WEBHOOK_MAX_ATTEMPTS,
       backoff: { type: 'exponential', delay: this.config.WEBHOOK_BACKOFF_MS },
       removeOnComplete: { age: credential ? CREDENTIAL_KEPT_SECONDS : COMPLETED_KEPT_SECONDS },
       removeOnFail: { age: failedKept }
     })
+    if (admitted.reserved) this.follow(jobId, adding)
     try {
       await withTimeout(adding, this.config.SEND_ENQUEUE_TIMEOUT_MS, 'delivery queue add')
     } catch (error: unknown) {
@@ -171,6 +227,135 @@ export class DeliveryQueueService implements OnModuleDestroy {
       if (options.once !== true && options.unlogged !== true) this.abandon(jobId, adding)
       throw new QueueUnconfirmedError({ cause: error })
     }
+    return admitted.data === data ? 'queued' : 'queued_without_file'
+  }
+
+  // A job that will not run again: its room is free and its file leaves Redis, where a finished job
+  // is kept for a while. A manual retry starts from the stored copy, which never had the file.
+  // Never rejects: a file Redis does not let go of stays until the job is purged.
+  async ended(job: Pick<Job, 'id' | 'data' | 'updateData'>): Promise<void> {
+    if (job.id !== undefined) this.ledger.remove(job.id)
+    const parsed = DeliveryJobData.safeParse(job.data)
+    if (!parsed.success) return
+    const envelope = withoutFiles(parsed.data.envelope)
+    if (envelope === undefined) return
+    try {
+      await job.updateData({ ...parsed.data, envelope })
+    } catch (error: unknown) {
+      const kind = error instanceof Error ? error.name : typeof error
+      this.logger.warn(
+        `The file of the finished job of delivery ${parsed.data.deliveryId} could not be dropped: ${kind}`
+      )
+    }
+  }
+
+  private assertConnected(): void {
+    if (this.redis.client.status !== 'ready') {
+      throw new Error('The delivery queue (Redis) is not connected')
+    }
+  }
+
+  // Takes room for a job and says what to queue. The decision and the reservation run in one turn,
+  // after the last wait, so a burst cannot pass a limit together
+  private async admit(
+    jobId: string,
+    data: DeliveryJobData,
+    { exempt, once, unlogged }: { exempt: boolean; once: boolean; unlogged: boolean }
+  ): Promise<Admitted> {
+    if (exempt) return this.reserve(jobId, data)
+    try {
+      // The run before this one queued it (it may have finished since): adding it again does nothing
+      if (once) {
+        if (this.adding.has(jobId) || (await this.isQueued(jobId))) return { data, reserved: false }
+        this.ledger.remove(jobId)
+      }
+      if (!this.loaded || this.isStaleAndFull(data)) await this.readLedger()
+    } catch (error: unknown) {
+      // One without a row goes, made small. With nothing known nothing is added (a delivery with a
+      // row is a dead letter); a ledger read before is still good to decide on
+      if (unlogged) return this.reserve(jobId, this.lighten(data))
+      if (!this.loaded) throw error
+    }
+    if (this.fits(data)) return this.reserve(jobId, data)
+    const light = this.lighten(data)
+    if (unlogged || (light !== data && this.fits(light))) return this.reserve(jobId, light)
+    throw new DeliveryQueueFullError()
+  }
+
+  private async isQueued(jobId: string): Promise<boolean> {
+    const found = this.redis.client.exists(this.open().toKey(jobId))
+    return (await withTimeout(found, this.config.SEND_ENQUEUE_TIMEOUT_MS, 'delivery job read')) > 0
+  }
+
+  // `adding` is joined in the same turn: a read that starts before the add must not forget the job
+  private reserve(jobId: string, data: DeliveryJobData): Admitted {
+    this.adding.add(jobId)
+    this.ledger.add(jobId, pendingJob(data))
+    return { data, reserved: true }
+  }
+
+  // The same object when there is no file to leave out
+  private lighten(data: DeliveryJobData): DeliveryJobData {
+    const envelope = withoutFiles(data.envelope)
+    return envelope === undefined ? data : { ...data, envelope }
+  }
+
+  private fits(data: DeliveryJobData): boolean {
+    return this.ledger.fits(pendingJob(data), {
+      perWebhook: this.config.WEBHOOK_QUEUE_MAX_BYTES_PER_WEBHOOK,
+      total: this.config.WEBHOOK_QUEUE_MAX_BYTES_TOTAL
+    })
+  }
+
+  private isStaleAndFull(data: DeliveryJobData): boolean {
+    return Date.now() - this.triedAt >= REREAD_MIN_MS && !this.fits(data)
+  }
+
+  // The room of a job is kept while its add may still land
+  private follow(jobId: string, adding: Promise<unknown>): void {
+    void adding.then(
+      () => this.adding.delete(jobId),
+      () => this.release(jobId)
+    )
+  }
+
+  private release(jobId: string): void {
+    this.adding.delete(jobId)
+    this.ledger.remove(jobId)
+  }
+
+  // One read at a time, shared by whoever asks while it runs
+  private readLedger(): Promise<void> {
+    this.triedAt = Date.now()
+    this.reading ??= this.readPending().finally(() => {
+      this.reading = undefined
+    })
+    return withTimeout(this.reading, this.config.SEND_ENQUEUE_TIMEOUT_MS, 'delivery queue load')
+  }
+
+  // Makes the ledger say what Redis holds: the jobs it did not know are measured, without loading
+  // them, and the ones that left are forgotten. A job added while this runs is not touched
+  private async readPending(): Promise<void> {
+    const known = this.ledger.ids().filter(id => !this.adding.has(id))
+    const queue = this.open()
+    const ids = await queue.getRanges(LIVE_STATES, 0, -1)
+    const unknown = ids.filter(id => !this.ledger.has(id))
+    for (let start = 0; start < unknown.length; start += PAGE_SIZE) {
+      const page = unknown.slice(start, start + PAGE_SIZE)
+      const pipeline = this.redis.client.pipeline()
+      for (const id of page) pipeline.hstrlen(queue.toKey(id), 'data')
+      const answers = (await pipeline.exec()) ?? []
+      answers.forEach(([error, size], index) => {
+        if (error !== null) throw error
+        const id = page[index]
+        if (id !== undefined && Number(size) > 0) {
+          this.ledger.add(id, { webhookId: webhookIdOf(id), bytes: Number(size) })
+        }
+      })
+    }
+    const pending = new Set(ids)
+    for (const id of known) if (!pending.has(id)) this.ledger.remove(id)
+    this.loaded = true
   }
 
   // Asked by the processor before it sends: a worker can take a late job before its removal does.
@@ -184,7 +369,10 @@ export class DeliveryQueueService implements OnModuleDestroy {
     void adding.then(
       job =>
         job.remove().then(
-          () => this.abandoned.delete(jobId),
+          () => {
+            this.ledger.remove(jobId)
+            this.abandoned.delete(jobId)
+          },
           // A worker holds it: the mark stays until the processor drops it
           () => undefined
         ),
