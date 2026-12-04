@@ -26,6 +26,8 @@ interface Built {
     | 'updateAck'
     | 'markEmitted'
     | 'listUnemitted'
+    | 'listUnemittedChats'
+    | 'findById'
     | 'markPolicyHandled'
     | 'listPolicyPending',
     jest.Mock
@@ -53,6 +55,8 @@ function build(env: Record<string, string> = {}): Built {
     updateAck: jest.fn(() => Promise.resolve(true)),
     markEmitted: jest.fn(() => Promise.resolve(1)),
     listUnemitted: jest.fn(() => Promise.resolve([])),
+    listUnemittedChats: jest.fn(() => Promise.resolve([])),
+    findById: jest.fn(() => Promise.resolve(null)),
     markPolicyHandled: jest.fn(() => Promise.resolve(1)),
     listPolicyPending: jest.fn(() => Promise.resolve([]))
   }

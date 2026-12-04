@@ -150,6 +150,10 @@ export class InboundOrderBuffer<F> {
     return true
   }
 
+  holds(messageId: string): boolean {
+    return this.held.has(messageId)
+  }
+
   // true: the message is held, so the follower is released right after it; false: publish it now
   holdBehind(messageId: string, follower: F): boolean {
     const entry = this.held.get(messageId)
@@ -158,11 +162,15 @@ export class InboundOrderBuffer<F> {
     return true
   }
 
-  // Releases every open buffer now instead of at the end of its window, and resolves once what was
-  // held has been handed to `release`. The graceful shutdown calls it before `close`.
-  async drain(): Promise<void> {
+  // Releases every open buffer (or the one of `chatIds`) now instead of at the end of its window,
+  // and resolves once what was held has been handed to `release`. The graceful shutdown calls it
+  // before `close`, and the paged recovery between two pages.
+  async drain(chatIds?: readonly string[]): Promise<void> {
+    const states = chatIds
+      ? chatIds.flatMap(chatId => this.chats.get(chatId) ?? [])
+      : [...this.chats.values()]
     const settled: Promise<void>[] = []
-    for (const state of this.chats.values()) {
+    for (const state of states) {
       if (state.open) this.startFlush(state, state.open)
       settled.push(state.tail)
     }

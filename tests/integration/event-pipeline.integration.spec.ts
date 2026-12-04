@@ -150,7 +150,7 @@ describe('event pipeline (integration)', () => {
     published.filter(envelope => envelope.event === 'message').map(e => e.data.id)
 
   const unemitted = async (sessionId: string): Promise<number> =>
-    (await messages.listUnemitted(sessionId)).length
+    (await messages.listUnemitted({ sessionId, limit: 100 })).length
 
   it('stores, orders and publishes a burst with consecutive seq, and marks it as emitted', async () => {
     const sessionId = await newSession('burst')

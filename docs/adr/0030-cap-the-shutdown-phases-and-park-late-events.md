@@ -1,4 +1,4 @@
-# ADR 0029: cap the shutdown phases and park the events of the messages kept back
+# ADR 0030: cap the shutdown phases and park the events of the messages kept back
 
 Status: Accepted (2026-12-04)
 
@@ -35,6 +35,8 @@ it (reaction, edit, revoke, ack), which are not stored, went out at once, before
 
 ## Consequences
 
+- With the paged recovery (ADR 0029): what waits in memory for a message no page has read is parked at the
+  shutdown too (of a twin only its name), and a page whose parked lists cannot be read is read again.
 - A delivery attempt or a retention run that takes more than 3 s at shutdown is cut and made again by the
   next run (at least once, as before). The delivery worker allows five stalls, so deploys in a row do not
   turn a slow attempt into a dead letter.

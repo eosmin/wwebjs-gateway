@@ -41,7 +41,9 @@ export function toNewStoredMessage(
 }
 
 // undefined when the stored JSON no longer fits the DTO (written by another version of the gateway)
+// The ack comes from its column: `dto` keeps the one of the moment the message was stored (or of a
+// late copy of it), while the column only moves forward with every `message_ack`
 export function toMessageDto(row: StoredMessage): MessageDto | undefined {
   const parsed = MessageDto.safeParse(row.dto)
-  return parsed.success ? parsed.data : undefined
+  return parsed.success ? { ...parsed.data, ack: row.ack } : undefined
 }

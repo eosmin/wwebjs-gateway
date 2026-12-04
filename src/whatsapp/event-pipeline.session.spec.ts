@@ -2,7 +2,10 @@ import { Logger } from '@nestjs/common'
 
 import { FakeWhatsAppClient, buildMessageDto } from '../../tests/helpers/fake-whatsapp-client.js'
 import type { StoredMessage } from '../database/models.js'
-import type { NewStoredMessage } from '../database/repositories/messages.repository.js'
+import type {
+  NewStoredMessage,
+  UnemittedQuery
+} from '../database/repositories/messages.repository.js'
 import { MetricsService } from '../infra/metrics/metrics.service.js'
 import type { MessageDto } from '../types/dto.js'
 import type { EventEnvelope } from '../types/events.js'
@@ -10,6 +13,7 @@ import type { EventEnvelope } from '../types/events.js'
 import type { ParkedFollowers } from './event-pipeline.parked.js'
 import { EventSequencer } from './event-pipeline.sequencer.js'
 import {
+  MAX_WAITING_EVENTS,
   SessionEventPipeline,
   type PipelineMessages,
   type SessionPipelineOptions
@@ -106,17 +110,27 @@ class MemoryMessages implements PipelineMessages {
     )
   }
 
-  listUnemitted(_sessionId: string, chatId?: string): Promise<Row[]> {
-    return Promise.resolve(
-      [...this.rows.values()]
-        .filter(
-          row =>
-            row.direction === 'in' &&
-            row.emittedAt === null &&
-            (chatId === undefined || row.chatId === chatId)
-        )
-        .sort((a, b) => a.sentAt.getTime() - b.sentAt.getTime())
-    )
+  listUnemitted({ chatId, limit }: UnemittedQuery): Promise<Row[]> {
+    return Promise.resolve(this.unemitted(chatId).slice(0, limit))
+  }
+
+  listUnemittedChats(): Promise<string[]> {
+    return Promise.resolve([...new Set(this.unemitted().map(row => row.chatId))])
+  }
+
+  private unemitted(chatId?: string): Row[] {
+    return [...this.rows.values()]
+      .filter(
+        row =>
+          row.direction === 'in' &&
+          row.emittedAt === null &&
+          (chatId === undefined || row.chatId === chatId)
+      )
+      .sort((a, b) => a.sentAt.getTime() - b.sentAt.getTime())
+  }
+
+  findById(_sessionId: string, id: string): Promise<Row | null> {
+    return Promise.resolve(this.rows.get(id) ?? null)
   }
 }
 
@@ -989,7 +1003,7 @@ describe('SessionEventPipeline', () => {
 
     it('counts a recovery that cannot read the table', async () => {
       const env = environment()
-      jest.spyOn(env.messages, 'listUnemitted').mockRejectedValue(new Error('db down'))
+      jest.spyOn(env.messages, 'listUnemittedChats').mockRejectedValue(new Error('db down'))
       open(env)
 
       env.client.emit({ event: 'ready', data: {} })
@@ -997,6 +1011,444 @@ describe('SessionEventPipeline', () => {
 
       expect(names(env)).toEqual(['ready:'])
       expect(await countOf(env, 'replay')).toBe(1)
+    })
+  })
+
+  describe('a backlog larger than one read', () => {
+    const PAGED = { order: { ...OPTIONS.order, maxMessages: 2 } }
+
+    // Held rows of an earlier process, `ids` oldest first
+    function backlog(env: Env, ids: string[], chatId = CHAT): void {
+      ids.forEach((id, index) => {
+        const data = incoming(id, 600 - index * 10, { chatId })
+        env.messages.rows.set(id, incomingRow(id, data))
+      })
+    }
+
+    // A stamp that waits until it is let through, to look at the pipeline halfway through a backlog
+    function gatedSeq(env: Env): () => void {
+      let open: () => void = () => undefined
+      const gate = new Promise<void>(resolve => {
+        open = resolve
+      })
+      env.nextSeq.mockImplementation(async () => {
+        await gate
+        return ++env.counter.seq
+      })
+      return open
+    }
+
+    const ready = (env: Env): void => env.client.emit({ event: 'ready', data: {} })
+    const published = (env: Env): string[] =>
+      names(env).filter(name => name !== 'ready:' && name !== 'message_batch:')
+    const unemitted = (env: Env): string[] =>
+      [...env.messages.rows.values()].filter(row => row.emittedAt === null).map(row => row.id)
+
+    it('publishes all of it in order, reading no more than a page and one row at a time', async () => {
+      const env = environment()
+      backlog(env, ['a', 'b', 'c', 'd', 'e'])
+      const reads = jest.spyOn(env.messages, 'listUnemitted')
+      open(env, PAGED)
+
+      ready(env)
+      await advance(OPTIONS.order.windowMs * 3)
+
+      expect(published(env)).toEqual(['a', 'b', 'c', 'd', 'e'].map(id => `message:${id}`))
+      expect(unemitted(env)).toEqual([])
+      expect(reads.mock.calls.length).toBeGreaterThan(1)
+      for (const [query] of reads.mock.calls) expect(query.limit).toBeLessThanOrEqual(3)
+    })
+
+    it('does not hold more than a page of it while the first one cannot go out', async () => {
+      const env = environment()
+      backlog(env, ['a', 'b', 'c', 'd', 'e'])
+      const reads = jest.spyOn(env.messages, 'listUnemitted')
+      const release = gatedSeq(env)
+      open(env, PAGED)
+
+      ready(env)
+      await advance(OPTIONS.order.windowMs * 3)
+      expect(reads).toHaveBeenCalledTimes(1)
+
+      release()
+      await advance(OPTIONS.order.windowMs * 3)
+      expect(unemitted(env)).toEqual([])
+    })
+
+    it('reaches every chat, a page of rows at a time', async () => {
+      const env = environment()
+      const chats = [1, 2, 3, 4, 5].map(n => `52155000001${n}@c.us`)
+      chats.forEach((chatId, index) => backlog(env, [`m${index}`], chatId))
+      const release = gatedSeq(env)
+      const reads = jest.spyOn(env.messages, 'listUnemitted')
+      open(env, PAGED)
+
+      ready(env)
+      await advance(0)
+      expect(reads).toHaveBeenCalledTimes(2)
+
+      release()
+      await advance(OPTIONS.order.windowMs * 5)
+      expect(published(env).sort()).toEqual(chats.map((_, index) => `message:m${index}`))
+      expect(unemitted(env)).toEqual([])
+    })
+
+    it.each([true, false])(
+      'keeps a live message behind the older ones not read yet (ordering %s)',
+      async orderingEnabled => {
+        const env = environment()
+        backlog(env, ['a', 'b', 'c', 'd', 'e'])
+        const release = gatedSeq(env)
+        open(env, { ...PAGED, orderingEnabled })
+
+        ready(env)
+        await advance(0)
+        env.client.emit(message(incoming('live', 0)))
+        await advance(0)
+        release()
+        await advance(OPTIONS.order.windowMs * 5)
+
+        expect(published(env)).toEqual(['a', 'b', 'c', 'd', 'e', 'live'].map(id => `message:${id}`))
+        expect(unemitted(env)).toEqual([])
+      }
+    )
+
+    it.each([true, false])(
+      'publishes the twin and the events of a message not read yet behind it (ordering %s)',
+      async orderingEnabled => {
+        const env = environment()
+        backlog(env, ['a', 'b', 'c', 'd', 'e'])
+        const release = gatedSeq(env)
+        open(env, { ...PAGED, orderingEnabled })
+
+        ready(env)
+        await advance(0)
+        const live = incoming('live', 0)
+        env.client.emit(created(live))
+        env.client.emit(message(live))
+        env.client.emit(ack(incoming('e', 560), 3))
+        await advance(0)
+        release()
+        await advance(OPTIONS.order.windowMs * 5)
+
+        const order = names(env).filter(name => name !== 'ready:' && name !== 'message_batch:')
+        expect(order.indexOf('message_ack:e')).toBeGreaterThan(order.indexOf('message:e'))
+        expect(order.indexOf('message_create:live')).toBe(order.indexOf('message:live') + 1)
+        expect(order.filter(name => name.endsWith(':live'))).toHaveLength(2)
+      }
+    )
+
+    it('does not make a chat without a backlog wait for it', async () => {
+      const env = environment()
+      backlog(env, ['a', 'b', 'c', 'd', 'e'])
+      let reads = 0
+      const original = env.messages.listUnemitted.bind(env.messages)
+      // The second page never comes back
+      jest.spyOn(env.messages, 'listUnemitted').mockImplementation(query => {
+        reads += 1
+        return reads === 1 ? original(query) : new Promise<Row[]>(() => undefined)
+      })
+      const pipeline = open(env, PAGED)
+      pipelines = pipelines.filter(other => other !== pipeline)
+
+      ready(env)
+      await advance(0)
+      expect(published(env)).toEqual(['message:a', 'message:b'])
+      pipeline.halt()
+    })
+
+    it('loses nothing and keeps the order when a stamp fails halfway', async () => {
+      const env = environment()
+      backlog(env, ['a', 'b', 'c', 'd', 'e'])
+      let calls = 0
+      env.nextSeq.mockImplementation(() => {
+        calls += 1
+        return calls === 4 ? Promise.reject(new Error('redis down')) : Promise.resolve(calls)
+      })
+      open(env, PAGED)
+
+      ready(env)
+      await advance(OPTIONS.order.windowMs)
+      env.client.emit(message(incoming('live', 0)))
+      await advance(OPTIONS.replayDelayMs * 3 + OPTIONS.order.windowMs * 5)
+
+      expect(published(env)).toEqual(['a', 'b', 'c', 'd', 'e', 'live'].map(id => `message:${id}`))
+      expect(unemitted(env)).toEqual([])
+    })
+
+    it('goes on after a page that cannot be read', async () => {
+      const env = environment()
+      backlog(env, ['a', 'b', 'c', 'd', 'e'])
+      const original = env.messages.listUnemitted.bind(env.messages)
+      let reads = 0
+      jest.spyOn(env.messages, 'listUnemitted').mockImplementation(query => {
+        reads += 1
+        return reads === 2 ? Promise.reject(new Error('db down')) : original(query)
+      })
+      open(env, PAGED)
+
+      ready(env)
+      await advance(OPTIONS.replayDelayMs + OPTIONS.order.windowMs * 5)
+
+      expect(published(env)).toEqual(['a', 'b', 'c', 'd', 'e'].map(id => `message:${id}`))
+      expect(await countOf(env, 'replay')).toBe(1)
+    })
+
+    it('does not publish a page again while it cannot be marked, and goes on once it can', async () => {
+      const env = environment()
+      backlog(env, ['a', 'b', 'c', 'd', 'e'])
+      const mark = jest.spyOn(env.messages, 'markEmitted').mockRejectedValue(new Error('read only'))
+      open(env, PAGED)
+
+      ready(env)
+      await advance(OPTIONS.maxReplayDelayMs * 3)
+      expect(published(env)).toEqual(['message:a', 'message:b'])
+
+      mark.mockRestore()
+      await advance(OPTIONS.maxReplayDelayMs + OPTIONS.order.windowMs * 5)
+
+      expect(published(env)).toEqual(['a', 'b', 'c', 'd', 'e'].map(id => `message:${id}`))
+      expect(unemitted(env)).toEqual([])
+    })
+
+    it('waits instead of spinning when a page that went out stays in the table', async () => {
+      const env = environment()
+      backlog(env, ['a', 'b', 'c', 'd', 'e'])
+      // The update reports success and changes nothing
+      const mark = jest.spyOn(env.messages, 'markEmitted').mockResolvedValue(0)
+      const reads = jest.spyOn(env.messages, 'listUnemitted')
+      open(env, PAGED)
+
+      ready(env)
+      await advance(OPTIONS.order.windowMs)
+      expect(published(env)).toEqual(['message:a', 'message:b'])
+      expect(reads.mock.calls.length).toBeLessThanOrEqual(2)
+
+      mark.mockRestore()
+      await advance(OPTIONS.maxReplayDelayMs + OPTIONS.order.windowMs * 5)
+      expect(unemitted(env)).toEqual([])
+    })
+
+    it.each(['message_ack', 'message_create'] as const)(
+      'publishes at once a %s about a message that went out but could not be marked',
+      async name => {
+        const env = environment()
+        backlog(env, ['a', 'b', 'c', 'd', 'e'])
+        const mark = jest
+          .spyOn(env.messages, 'markEmitted')
+          .mockRejectedValue(new Error('read only'))
+        open(env, PAGED)
+        ready(env)
+        await advance(OPTIONS.order.windowMs)
+
+        const a = incoming('a', 600)
+        env.client.emit(name === 'message_ack' ? ack(a, 3) : created(a))
+        // The twin of a late message goes through the window of the buffer
+        await advance(OPTIONS.order.windowMs)
+
+        expect(names(env)).toContain(`${name}:a`)
+        mark.mockRestore()
+      }
+    )
+
+    it('marks again what could not be marked, with no other event', async () => {
+      const env = environment()
+      backlog(env, ['a'])
+      jest.spyOn(env.messages, 'markEmitted').mockRejectedValueOnce(new Error('read only'))
+      open(env, PAGED)
+
+      ready(env)
+      await advance(OPTIONS.replayDelayMs + OPTIONS.order.windowMs)
+
+      expect(unemitted(env)).toEqual([])
+      expect(published(env)).toEqual(['message:a'])
+    })
+
+    it('tries the recovery again when the chats cannot be listed', async () => {
+      const env = environment()
+      backlog(env, ['a', 'b'])
+      jest.spyOn(env.messages, 'listUnemittedChats').mockRejectedValueOnce(new Error('db down'))
+      open(env, PAGED)
+
+      ready(env)
+      await advance(OPTIONS.replayDelayMs + OPTIONS.order.windowMs * 3)
+
+      expect(published(env)).toEqual(['message:a', 'message:b'])
+    })
+
+    it('waits for the unreadable rows of a page to be marked before it reads on', async () => {
+      const env = environment()
+      backlog(env, ['a', 'b', 'c', 'd', 'e'])
+      for (const id of ['a', 'b']) {
+        const row = env.messages.rows.get(id)
+        if (row) row.dto = { id }
+      }
+      const mark = env.messages.markEmitted.bind(env.messages)
+      jest.spyOn(env.messages, 'markEmitted').mockImplementation(async (...args) => {
+        await new Promise(resolve => setTimeout(resolve, 100))
+        return mark(...args)
+      })
+      open(env, PAGED)
+
+      ready(env)
+      await advance(OPTIONS.order.windowMs * 2)
+
+      expect(published(env)).toEqual(['message:c', 'message:d', 'message:e'])
+    })
+
+    it('does not cut the burst of a chat to fill what another left of a page', async () => {
+      const env = environment()
+      backlog(env, ['x'], OTHER_CHAT)
+      backlog(env, ['a', 'b'])
+      jest.spyOn(env.messages, 'listUnemittedChats').mockResolvedValue([OTHER_CHAT, CHAT])
+      open(env, PAGED)
+
+      ready(env)
+      await advance(OPTIONS.order.windowMs * 5)
+
+      const batches = env.published.filter(envelope => envelope.event === 'message_batch')
+      expect(batches.map(envelope => (envelope.data as { count: number }).count)).toEqual([2])
+    })
+
+    it('does not read a chat in the page during which it failed', async () => {
+      const env = environment()
+      backlog(env, ['x'], OTHER_CHAT)
+      let release: () => void = () => undefined
+      const original = env.messages.listUnemitted.bind(env.messages)
+      const reads: (string | undefined)[] = []
+      jest.spyOn(env.messages, 'listUnemitted').mockImplementation(async query => {
+        reads.push(query.chatId)
+        if (query.chatId === OTHER_CHAT) {
+          await new Promise<void>(resolve => {
+            release = resolve
+          })
+        }
+        return original(query)
+      })
+      jest.spyOn(env.messages, 'listUnemittedChats').mockResolvedValue([OTHER_CHAT, CHAT])
+      // `ready` goes out, the burst does not
+      env.nextSeq.mockImplementationOnce(() => Promise.resolve(1))
+      env.nextSeq.mockImplementationOnce(() => Promise.reject(new Error('redis down')))
+      open(env, PAGED)
+
+      // A burst of the other chat is held already, and fails while the first page waits for its read
+      env.client.emit(message(incoming('held', 10)))
+      env.client.emit({ event: 'ready', data: {} })
+      await advance(OPTIONS.order.windowMs)
+      release()
+      await advance(0)
+
+      expect(reads).toEqual([OTHER_CHAT])
+    })
+
+    it('publishes both names once when a page reads a message between its two events', async () => {
+      const env = environment()
+      backlog(env, ['a', 'b', 'c'])
+      const release = gatedSeq(env)
+      open(env, PAGED)
+      ready(env)
+      await advance(0)
+      const live = incoming('live', 0)
+      env.client.emit(created(live))
+      await advance(0)
+      // Let the pages go on until the one that holds `live` waits for its window
+      const original = env.messages.listUnemitted.bind(env.messages)
+      jest.spyOn(env.messages, 'listUnemitted').mockImplementation(async query => {
+        const rows = await original(query)
+        if (rows.some(row => row.id === 'live')) env.client.emit(message(live))
+        return rows
+      })
+      release()
+      await advance(OPTIONS.order.windowMs * 5)
+
+      expect(
+        names(env)
+          .filter(name => name.endsWith(':live'))
+          .sort()
+      ).toEqual(['message:live', 'message_create:live'])
+    })
+
+    it('stops keeping events about unread messages once it holds too many', async () => {
+      const env = environment()
+      backlog(env, ['a', 'b', 'c'])
+      const release = gatedSeq(env)
+      open(env, PAGED)
+      ready(env)
+      await advance(0)
+      for (let n = 0; n < MAX_WAITING_EVENTS + 5; n++) {
+        env.client.emit(ack(incoming('c', 580), n))
+      }
+      await advance(0)
+      release()
+      await advance(OPTIONS.order.windowMs * 5)
+
+      const order = names(env)
+      const at = order.indexOf('message:c')
+      expect(order.slice(0, at).filter(name => name === 'message_ack:c')).toHaveLength(5)
+      expect(order.slice(at).filter(name => name === 'message_ack:c')).toHaveLength(
+        MAX_WAITING_EVENTS
+      )
+    })
+
+    it('keeps the reason of a reconciled message that waits behind it', async () => {
+      const env = environment()
+      backlog(env, ['a', 'b', 'c'])
+      const release = gatedSeq(env)
+      const pipeline = open(env, PAGED)
+
+      ready(env)
+      await advance(0)
+      const admitted = pipeline.reconcile([incoming('missed', 100)])
+      await advance(0)
+      release()
+      await advance(OPTIONS.order.windowMs * 5)
+
+      await expect(admitted).resolves.toBe(1)
+      expect(published(env)).toEqual(['a', 'b', 'c', 'missed'].map(id => `message:${id}`))
+      const last = env.published.filter(envelope => envelope.event === 'message_batch').at(-1)
+      expect(last?.data).toMatchObject({ reason: 'reconcile' })
+    })
+
+    it('leaves what it did not publish for the next start when it is closed halfway', async () => {
+      const env = environment()
+      backlog(env, ['a', 'b', 'c', 'd', 'e'])
+      const release = gatedSeq(env)
+      const first = open(env, PAGED)
+      ready(env)
+      await advance(0)
+      const closing = first.close()
+      release()
+      await closing
+      await advance(OPTIONS.maxReplayDelayMs)
+      const before = published(env)
+      expect(unemitted(env).length).toBeGreaterThanOrEqual(3)
+
+      const next = environment(env)
+      open(next, PAGED)
+      ready(next)
+      await advance(OPTIONS.order.windowMs * 5)
+
+      expect([...before, ...published(next)]).toEqual(
+        ['a', 'b', 'c', 'd', 'e'].map(id => `message:${id}`)
+      )
+    })
+
+    it('replays a held message with the ack it reached meanwhile', async () => {
+      const env = environment()
+      const first = open(env)
+      const held = incoming('a', 10, { ack: 1 })
+      env.client.emit(message(held))
+      env.client.emit(ack(held, 3))
+      await advance(0)
+      await first.close()
+
+      const next = environment(env)
+      open(next)
+      ready(next)
+      await advance(OPTIONS.order.windowMs)
+
+      const replayed = next.published.find(envelope => envelope.event === 'message')
+      expect(replayed?.data).toMatchObject({ id: 'a', ack: 3 })
     })
   })
 
@@ -1049,7 +1501,9 @@ describe('SessionEventPipeline', () => {
       const spy = jest.spyOn(env.messages, 'listUnemitted')
       await advance(OPTIONS.replayDelayMs)
 
-      expect(spy).toHaveBeenCalledWith(SESSION, CHAT)
+      expect(spy).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: SESSION, chatId: CHAT })
+      )
       await advance(OPTIONS.order.windowMs)
       expect(names(env)).toEqual(['message:x'])
     })
@@ -1223,7 +1677,8 @@ describe('SessionEventPipeline', () => {
       await advance(OPTIONS.replayDelayMs * 2)
 
       expect(names(env)).toEqual(['message:x'])
-      expect(await countOf(env, 'store')).toBe(1)
+      // The publish's own mark and the one retry of it that fits in this time
+      expect(await countOf(env, 'store')).toBe(2)
     })
   })
 
@@ -1967,8 +2422,7 @@ describe('SessionEventPipeline send policy', () => {
   })
 })
 
-function incomingRow(id: string): Row {
-  const dto = incoming(id, 10)
+function incomingRow(id: string, dto: MessageDto = incoming(id, 10)): Row {
   return {
     id,
     sessionId: SESSION,
@@ -2511,5 +2965,62 @@ describe('SessionEventPipeline halt after something failed', () => {
         ?.slice(1)
         .map(event => (event.data as { ack: number }).ack)
     ).toEqual([1, 2])
+  })
+})
+
+describe('SessionEventPipeline halt with a backlog being recovered', () => {
+  const SMALL: Partial<SessionPipelineOptions> = {
+    order: { lateThresholdS: 3, windowMs: 1500, maxHoldMs: 5000, maxMessages: 2 },
+    batchEnabled: false
+  }
+  const ids = ['a', 'b', 'c', 'd', 'e']
+  const stored = (id: string): MessageDto => incoming(id, 100 - ids.indexOf(id))
+
+  // Five messages an earlier run stored and never published
+  const crashed = async (): Promise<Env> => {
+    const env = environment()
+    env.nextSeq.mockRejectedValue(new Error('redis down'))
+    const pipeline = open(env, SMALL)
+    for (const id of ids) env.client.emit(message(stored(id)))
+    await advance(0)
+    await pipeline.close()
+    return environment({ ...env, published: [] })
+  }
+
+  it('parks what waited in memory for a message no page had read, and what comes after', async () => {
+    const env = await crashed()
+    const recovering = open(env, SMALL)
+    const letGo: (() => void)[] = []
+    env.nextSeq.mockImplementationOnce(
+      () => new Promise<number>(resolve => letGo.push(() => resolve(++env.counter.seq)))
+    )
+    env.client.emit({ event: 'ready', data: {} })
+    await advance(0)
+    const late = incoming('late', 0)
+    env.client.emit(created(late))
+    env.client.emit(message(late))
+    env.client.emit(ack(stored('e'), 1))
+    await advance(0)
+
+    recovering.halt()
+    env.client.emit(ack(stored('e'), 2))
+    await advance(0)
+    letGo.forEach(release => release())
+    await advance(0)
+    await recovering.close()
+
+    const next = environment({ ...env, published: [] })
+    open(next, SMALL)
+    next.client.emit({ event: 'ready', data: {} })
+    await advance(60_000)
+
+    const all = [...names(env), ...names(next)]
+    const at = (name: string): number => all.indexOf(name)
+    expect(all.filter(name => name === 'message_ack:e')).toHaveLength(2)
+    expect(at('message_ack:e')).toBeGreaterThan(at('message:e'))
+    expect(at('message:e')).toBeGreaterThan(-1)
+    expect(at('message_create:late')).toBeGreaterThan(-1)
+    expect(at('message:late')).toBeGreaterThan(-1)
+    for (const id of ids) expect(all.filter(name => name === `message:${id}`)).toHaveLength(1)
   })
 })
