@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 import { Logger } from '@nestjs/common'
-import { Job, Queue } from 'bullmq'
+import { Job, Queue, Worker } from 'bullmq'
 
 import { REAL_ENV, TEST_ENV } from '../../tests/helpers/env.js'
 import { buildMessageDto, FakeWhatsAppClient } from '../../tests/helpers/fake-whatsapp-client.js'
@@ -145,6 +145,40 @@ describe('send queue (integration)', () => {
     content: { type: 'text', body },
     ...extra
   })
+
+  const withQueue = async <T>(id: string, work: (queue: Queue) => Promise<T>): Promise<T> => {
+    const redis = new RedisService(config())
+    const queue = new Queue(sendQueueName(id), { connection: redis.client })
+    try {
+      return await work(queue)
+    } finally {
+      await queue.close()
+      await redis.onApplicationShutdown()
+    }
+  }
+
+  const stateOf = (id: string, jobId: string): Promise<string> =>
+    withQueue(id, queue => queue.getJobState(jobId))
+
+  // What 30 s without a renewal do to the job of a worker that let it go: the lock expires and the
+  // stalled check of the next worker puts it back. Run here by a worker that takes no job.
+  const expireLock = (id: string, jobId: string): Promise<void> =>
+    withQueue(id, async queue => {
+      const redis = new RedisService(config())
+      await redis.client.del(queue.toKey(`${jobId}:lock`), queue.toKey('stalled-check'))
+      const checker = new Worker(sendQueueName(id), () => Promise.resolve(), {
+        connection: redis.client,
+        autorun: false,
+        stalledInterval: 100
+      })
+      try {
+        await checker.startStalledCheckTimer()
+        await until(async () => (await queue.getJobState(jobId)) !== 'active')
+      } finally {
+        await checker.close()
+        await redis.onApplicationShutdown()
+      }
+    })
 
   const sentBodies = (): string[] =>
     client.callsOf('sendMessage').map(call => (call.args[1] as { body: string }).body)
@@ -667,7 +701,8 @@ describe('send queue (integration)', () => {
       expect(published.some(item => item.event === 'message_failed')).toBe(false)
     })
 
-    it('is still announced as failed when putting it aside keeps failing during the shutdown', async () => {
+    // Redis fails for longer than the tries: the job never started, so it must not be failed for it
+    it('keeps a job it cannot put aside during the shutdown, and sends it once Redis finds it stalled', async () => {
       const first = await boot()
       ready = false
       const { jobId } = await first.submit(text('atrapado', { idempotencyKey: 'k7' }))
@@ -682,14 +717,92 @@ describe('send queue (integration)', () => {
       } finally {
         broken.mockRestore()
       }
+      expect(published).toEqual([])
+      expect(await stateOf(sessionId, jobId)).toBe('active')
 
-      await until(() => published.some(item => item.event === 'message_failed'))
-      expect(published.find(item => item.event === 'message_failed')?.data).toMatchObject({
-        jobId,
-        idempotencyKey: 'k7',
-        error: { code: 'INTERNAL' }
+      await expireLock(sessionId, jobId)
+      ready = true
+      await boot()
+
+      await until(() => sentBodies().includes('atrapado'))
+      expect(sentBodies()).toEqual(['atrapado'])
+      expect(published.some(item => item.event === 'message_failed')).toBe(false)
+    })
+
+    it('keeps a held cold job it cannot put aside, without failing it', async () => {
+      const service = await boot()
+      policy.admit.mockResolvedValue({ decision: 'delay', delayMs: 60_000, rule: 'quiet_hours' })
+      const broken = jest
+        .spyOn(Job.prototype, 'moveToDelayed')
+        .mockRejectedValue(new Error('redis blip'))
+
+      try {
+        const { jobId } = await service.submit(text('frio'))
+        await until(() => broken.mock.calls.length >= 3)
+        await new Promise(resolve => setTimeout(resolve, 300))
+
+        expect(published).toEqual([])
+        expect(await stateOf(sessionId, jobId)).toBe('active')
+      } finally {
+        broken.mockRestore()
+      }
+    })
+  })
+
+  describe('a job left to the stalled check', () => {
+    it('is not overtaken by a later message of its chat', async () => {
+      const service = await boot()
+      let held = false
+      policy.admit.mockImplementation(() => {
+        if (held) return Promise.resolve(ALLOW)
+        held = true
+        return Promise.resolve({ decision: 'delay', delayMs: 100, rule: 'quiet_hours' })
       })
-      expect(sentBodies()).toEqual([])
+      const broken = jest
+        .spyOn(Job.prototype, 'moveToDelayed')
+        .mockRejectedValueOnce(new Error('redis blip'))
+        .mockRejectedValueOnce(new Error('redis blip'))
+        .mockRejectedValueOnce(new Error('redis blip'))
+      try {
+        const { jobId } = await service.submit(text('primero'))
+        await until(() => broken.mock.calls.length >= 3)
+        await service.submit(text('segundo'))
+        await new Promise(resolve => setTimeout(resolve, 500))
+        expect(sentBodies()).toEqual([])
+
+        await expireLock(sessionId, jobId)
+        await until(() => sentBodies().length === 2)
+        expect(sentBodies()).toEqual(['primero', 'segundo'])
+      } finally {
+        broken.mockRestore()
+      }
+    })
+  })
+
+  describe('a send with a deadline', () => {
+    it('is not queued once the deadline has passed, and gives its place back', async () => {
+      const service = await boot({ SEND_QUEUE_MAX_PER_SESSION: '1' })
+
+      await expect(service.submit(text('tarde'), { deadline: Date.now() })).rejects.toMatchObject({
+        code: 'PREPARATION_TIMEOUT',
+        nothingQueued: true,
+        details: { queued: false }
+      })
+      await service.submit(text('a tiempo'))
+      await until(() => sentBodies().length === 1)
+      expect(sentBodies()).toEqual(['a tiempo'])
+    })
+
+    it('waits for the result no longer than the deadline allows', async () => {
+      const service = await boot()
+      ready = false
+
+      const answered = await service.submit(text('x'), {
+        waitMs: 30_000,
+        deadline: Date.now() + 500
+      })
+
+      expect(answered.outcome).toBeUndefined()
     })
   })
 
@@ -1117,6 +1230,92 @@ describe('send queue (integration)', () => {
 
       expect(refused).toMatchObject({ details: { queued: 'unknown' } })
       await until(async () => (await depthOf(sessionId)) === 0, 3000)
+    })
+
+    // An idle worker takes the late job before the withdrawal lands, and a retry without a key sends again
+    it('never sends the late job of a send without a key, even when the worker takes it first', async () => {
+      const service = await boot({ SEND_ENQUEUE_TIMEOUT_MS: '100' })
+      // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the queue as `this` below
+      const realAdd = Queue.prototype.add
+      jest.spyOn(Queue.prototype, 'add').mockImplementationOnce(function (
+        this: Queue,
+        ...args: Parameters<Queue['add']>
+      ) {
+        return new Promise(resolve => setTimeout(resolve, 300)).then(() =>
+          realAdd.apply(this, args)
+        )
+      } as Queue['add'])
+      // The removal finds the job locked by the worker that already holds it
+      jest.spyOn(Queue.prototype, 'remove').mockResolvedValue(0)
+
+      const refused = await service.submit(text('x')).catch((error: unknown) => error)
+      expect(refused).toMatchObject({ details: { queued: 'unknown' } })
+
+      await until(() => published.some(item => item.event === 'message_failed'), 3000)
+      expect(sentBodies()).toEqual([])
+      // Nothing was tried against WhatsApp: it says nothing about the health of the session
+      expect(policy.recordOutcome).not.toHaveBeenCalled()
+      expect(published.find(item => item.event === 'message_failed')?.data).toMatchObject({
+        error: { code: 'QUEUE_UNAVAILABLE' }
+      })
+    })
+
+    it('still does not send an abandoned job that runs again because its end could not be recorded', async () => {
+      const service = await boot({ SEND_ENQUEUE_TIMEOUT_MS: '100' })
+      // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the queue as `this` below
+      const realAdd = Queue.prototype.add
+      jest.spyOn(Queue.prototype, 'add').mockImplementationOnce(function (
+        this: Queue,
+        ...args: Parameters<Queue['add']>
+      ) {
+        return new Promise(resolve => setTimeout(resolve, 300)).then(() =>
+          realAdd.apply(this, args)
+        )
+      } as Queue['add'])
+      jest.spyOn(Queue.prototype, 'remove').mockResolvedValue(0)
+      // The lock is gone by the time the job ends: neither end can be written
+      const completing = jest
+        .spyOn(Job.prototype, 'moveToCompleted')
+        .mockRejectedValueOnce(new Error('Missing lock'))
+      const failing = jest
+        .spyOn(Job.prototype, 'moveToFailed')
+        .mockRejectedValueOnce(new Error('Missing lock'))
+      try {
+        await service.submit(text('x')).catch(() => undefined)
+        await until(() => failing.mock.calls.length === 1, 3000)
+        const [stuck] = await withQueue(sessionId, queue => queue.getJobs(['active']))
+
+        await expireLock(sessionId, stuck?.id ?? '')
+
+        await until(() => published.some(item => item.event === 'message_failed'), 3000)
+        expect(sentBodies()).toEqual([])
+      } finally {
+        completing.mockRestore()
+        failing.mockRestore()
+      }
+    })
+
+    it('does not dispatch a job the worker took while the confirmation of its add was still on the way', async () => {
+      const service = await boot({ SEND_ENQUEUE_TIMEOUT_MS: '100' })
+      ready = false
+      // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the queue as `this` below
+      const realAdd = Queue.prototype.add
+      // The job is in Redis at once; only the answer to the add is late
+      jest.spyOn(Queue.prototype, 'add').mockImplementationOnce(function (
+        this: Queue,
+        ...args: Parameters<Queue['add']>
+      ) {
+        const added = realAdd.apply(this, args)
+        return new Promise(resolve => setTimeout(resolve, 300)).then(() => added)
+      } as Queue['add'])
+
+      await expect(service.submit(text('x'))).rejects.toMatchObject({
+        details: { queued: 'unknown' }
+      })
+      ready = true
+
+      await until(() => published.some(item => item.event === 'message_failed'), 3000)
+      expect(sentBodies()).toEqual([])
     })
 
     it('answers a send that is already queued even when the depth count after the add never returns', async () => {

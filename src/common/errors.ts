@@ -21,6 +21,7 @@ export const ErrorCode = {
   RATE_LIMITED: 'RATE_LIMITED',
   SEND_QUEUE_FULL: 'SEND_QUEUE_FULL',
   QUEUE_UNAVAILABLE: 'QUEUE_UNAVAILABLE',
+  PREPARATION_TIMEOUT: 'PREPARATION_TIMEOUT',
   DATABASE_UNAVAILABLE: 'DATABASE_UNAVAILABLE',
   PAYLOAD_TOO_LARGE: 'PAYLOAD_TOO_LARGE',
   MEDIA_FETCH_FAILED: 'MEDIA_FETCH_FAILED',
@@ -125,6 +126,11 @@ export const ERROR_DEFINITIONS = {
     status: HttpStatus.SERVICE_UNAVAILABLE,
     meaning:
       'Redis, which holds the queues, cannot be reached or does not answer. On a send the message was not accepted; on a ping or a retry of a webhook delivery the delivery stays a dead letter (the message says when it could not be marked as one). Wait the seconds in the Retry-After header. When `details.queued` is false nothing was queued; when it is `unknown` the work may be queued: for a send repeat with the same Idempotency-Key (or check the chat) rather than a new request; a webhook delivery may still reach the receiver.'
+  },
+  PREPARATION_TIMEOUT: {
+    status: HttpStatus.SERVICE_UNAVAILABLE,
+    meaning:
+      'The request could not be prepared in time: it waited too long for a turn to download media, or a send took so long before it could be queued that the HTTP time limit was about to pass. Nothing was queued or changed (`details.queued` is false). Wait the seconds in the Retry-After header and repeat it; the same Idempotency-Key is safe.'
   },
   DATABASE_UNAVAILABLE: {
     status: HttpStatus.SERVICE_UNAVAILABLE,

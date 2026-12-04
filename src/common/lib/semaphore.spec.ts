@@ -1,4 +1,4 @@
-import { Semaphore } from './semaphore.js'
+import { Semaphore, SemaphoreWaitTimeout } from './semaphore.js'
 
 const gate = () => {
   let open: () => void = () => undefined
@@ -9,6 +9,59 @@ const gate = () => {
 }
 
 describe('Semaphore', () => {
+  describe('with a limit on the wait for a turn', () => {
+    beforeEach(() => jest.useFakeTimers())
+    afterEach(() => jest.useRealTimers())
+
+    it('gives up after the limit, and never runs the task later', async () => {
+      const semaphore = new Semaphore(1)
+      const first = gate()
+      const holding = semaphore.run(() => first.opened)
+      const task = jest.fn(() => Promise.resolve('late'))
+
+      const waiting = semaphore.run(task, 'a', 1000).catch((error: unknown) => error)
+      await jest.advanceTimersByTimeAsync(1000)
+      expect(await waiting).toBeInstanceOf(SemaphoreWaitTimeout)
+
+      first.open()
+      await holding
+      await expect(semaphore.run(() => Promise.resolve('next'))).resolves.toBe('next')
+      expect(task).not.toHaveBeenCalled()
+    })
+
+    it('keeps the turns of the others when one of a line gives up', async () => {
+      const semaphore = new Semaphore(1)
+      const first = gate()
+      const holding = semaphore.run(() => first.opened)
+      const gone = semaphore.run(() => Promise.resolve('gone'), 'a', 1000).catch(() => 'gave up')
+      const stays = semaphore.run(() => Promise.resolve('stays'), 'a')
+      const other = semaphore.run(() => Promise.resolve('other'), 'b')
+      await jest.advanceTimersByTimeAsync(1000)
+
+      first.open()
+      await holding
+
+      await expect(Promise.all([gone, stays, other])).resolves.toEqual([
+        'gave up',
+        'stays',
+        'other'
+      ])
+    })
+
+    it('leaves no timer behind once the turn came in time', async () => {
+      const semaphore = new Semaphore(1)
+      const first = gate()
+      const holding = semaphore.run(() => first.opened)
+      const waiting = semaphore.run(() => Promise.resolve('in time'), 'a', 1000)
+
+      first.open()
+      await holding
+
+      await expect(waiting).resolves.toBe('in time')
+      expect(jest.getTimerCount()).toBe(0)
+    })
+  })
+
   it('runs at most `permits` tasks at once and starts the next as one ends', async () => {
     const semaphore = new Semaphore(2)
     const gates = [gate(), gate(), gate()]

@@ -26,6 +26,32 @@ function build(downloadMedia = jest.fn(), settings: Partial<AppConfig> = {}) {
 describe('MediaResolverService', () => {
   afterEach(() => jest.restoreAllMocks())
 
+  // Without a limit a request waits for a turn past the HTTP backstop, and is queued behind its 504
+  it('gives up the wait for a download turn with 503, nothing queued, and does not download', async () => {
+    jest.useFakeTimers()
+    const downloadMedia = jest.fn(() => new Promise<null>(() => undefined))
+    const service = build(downloadMedia, { MEDIA_FETCH_CONCURRENCY: 1 })
+    void service.resolve('s', { messageId: 'm1' })
+    const fetched = jest.spyOn(download, 'downloadPublicFile')
+
+    try {
+      const waiting = service
+        .resolve('s', { url: 'https://example.com/a.png' })
+        .catch((error: unknown) => error)
+      await jest.advanceTimersByTimeAsync(60_000)
+
+      expect(await waiting).toMatchObject({
+        code: 'PREPARATION_TIMEOUT',
+        status: 503,
+        nothingQueued: true,
+        details: { queued: false }
+      })
+      expect(fetched).not.toHaveBeenCalled()
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it('passes valid inline base64 through', async () => {
     const media = await build().resolve('s', {
       base64: Buffer.from('hello').toString('base64'),

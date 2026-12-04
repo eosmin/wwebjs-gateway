@@ -26,7 +26,8 @@ import {
   type SendJobOutcome,
   type SendJobResult,
   type SendJobStatus,
-  outcomeToJson
+  outcomeToJson,
+  sendTooLate
 } from './send-queue.job.js'
 import { SendJobDelayed, SendJobProcessor, SendJobYield } from './send-queue.processor.js'
 
@@ -48,6 +49,10 @@ const STEP_ASIDE_MS = 1000
 // Putting a job aside is tried this many times, with a growing pause between the tries
 const PUT_ASIDE_ATTEMPTS = 3
 const PUT_ASIDE_RETRY_MS = 100
+// A job that could not be put aside is left to the stalled check, which queues it again when its lock
+// expires. This many times before BullMQ fails it; a job that was being dispatched is safe whatever
+// the number, because its mark ends it as UNKNOWN_OUTCOME
+const MAX_STALLS = 5
 // A job that makes way for one that is held waits for it at most this long before it looks again
 const STEP_ASIDE_MAX_MS = 30_000
 // BullMQ writes the score of a delayed job as its due time in ms times this, plus a counter
@@ -99,6 +104,9 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
   private unsubscribeRemoved: (() => void) | undefined
   private lastStamp = 0
   private closing = false
+  // Sends without a key whose add was not confirmed in time: their caller was told to check before
+  // sending again, so the job must never go out if it landed. One instance by design, so memory.
+  private readonly abandoned = new Set<string>()
   // Sends waiting or running per session, as the last count of Redis saw them; the admission cap reads it
   private readonly pending = new Map<string, number>()
   // Sends accepted by this process whose add has not finished, so a burst cannot all pass the cap at once
@@ -143,9 +151,10 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
   // Queues a send. With `waitMs` it also waits that long for the result, and the caller then owns
   // announcing it; without, or when the wait runs out, the result is published as an event. A `jobId`
   // chosen by the caller makes the add idempotent: BullMQ ignores a second job with the same id.
+  // `deadline` is the moment after which the send may no longer be queued nor waited for
   async submit(
     job: NewSendJob,
-    options: { waitMs?: number; jobId?: string } = {}
+    options: { waitMs?: number; jobId?: string; deadline?: number } = {}
   ): Promise<SubmitResult> {
     // 404 for a session that does not exist, before any queue is made for it
     this.sessions.status(job.sessionId)
@@ -156,8 +165,16 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     this.assertAvailable()
     const lane = await this.admit(job.sessionId)
     const jobId = options.jobId ?? randomUUID()
+    // Asked after everything that can take long (the claim of the key, the lane, the count)
+    const left = options.deadline === undefined ? Infinity : options.deadline - Date.now()
+    if (left <= 0) {
+      this.releaseReservation(job.sessionId)
+      throw sendTooLate(this.config.SEND_ENQUEUE_TIMEOUT_MS)
+    }
     const waiting =
-      options.waitMs === undefined ? undefined : this.waitFor(job.sessionId, jobId, options.waitMs)
+      options.waitMs === undefined
+        ? undefined
+        : this.waitFor(job.sessionId, jobId, Math.min(options.waitMs, left))
     try {
       await this.add(lane, job, jobId, stamp, options.jobId !== undefined)
     } catch (error: unknown) {
@@ -276,15 +293,15 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
         ? 'The send queue (Redis) did not answer in time, so the message was not accepted'
         : keyed
           ? 'The send queue (Redis) did not confirm the message in time: it may still be queued. Repeat the request with the same Idempotency-Key'
-          : 'The send queue (Redis) did not confirm the message in time: it may still be queued (the gateway withdraws it if Redis answers late, which cannot be guaranteed). Check the chat before sending it again, and use an Idempotency-Key next time',
+          : 'The send queue (Redis) did not confirm the message in time: it may still be queued (the gateway then withdraws it without sending it, unless the send had already started or the gateway restarts). Check the chat before sending it again, and use an Idempotency-Key next time',
       { queued: nothingQueued ? false : 'unknown' }
     )
   }
 
   // The add is bounded too, but it cannot be cancelled: when it times out the job may still land. A send
   // with an Idempotency-Key keeps it (the retry finds it by the key); one without would be sent twice
-  // by the retry, so the late job is withdrawn as soon as the add answers (best effort: it fails if
-  // the worker already took the job).
+  // by the retry, so it is abandoned: removed when the add answers, and never dispatched if a worker
+  // takes it before that.
   private async add(
     lane: Lane,
     job: NewSendJob,
@@ -308,9 +325,32 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
       await withTimeout(adding, this.config.SEND_ENQUEUE_TIMEOUT_MS, 'send queue add')
     } catch (error: unknown) {
       if (!(error instanceof WhatsAppError)) throw error
-      if (!keyed) void adding.then(() => lane.queue.remove(jobId)).catch(() => undefined)
+      if (!keyed) this.abandon(lane, jobId, adding)
       throw this.unavailable(false, keyed)
     }
+  }
+
+  private abandon(lane: Lane, jobId: string, adding: Promise<unknown>): void {
+    this.abandoned.add(jobId)
+    void adding.then(
+      async () => {
+        // 0: a worker holds the job, and it asks before it dispatches
+        const removed = await lane.queue.remove(jobId).catch(() => 0)
+        if (removed === 1) this.abandoned.delete(jobId)
+      },
+      // The add failed after all: there is no job
+      () => this.abandoned.delete(jobId)
+    )
+  }
+
+  private assertNotAbandoned(jobId: string): void {
+    if (!this.abandoned.has(jobId)) return
+    throw new ServiceBusyError(
+      'QUEUE_UNAVAILABLE',
+      this.retryAfterSeconds(this.config.SEND_ENQUEUE_TIMEOUT_MS),
+      false,
+      'The queue did not confirm this message in time and its caller was told so, so it was withdrawn without being sent'
+    )
   }
 
   async status(sessionId: string, jobId: string): Promise<SendJobStatus> {
@@ -420,7 +460,7 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     const worker = new Worker<SendJobData, SendJobResult>(
       sendQueueName(sessionId),
       (job, token) => this.process(lane, job, token),
-      { connection: this.redis.client, concurrency: 1, autorun: false }
+      { connection: this.redis.client, concurrency: 1, autorun: false, maxStalledCount: MAX_STALLS }
     )
     worker.on('completed', (job, result) => {
       void this.settle(lane, job, result)
@@ -534,8 +574,10 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     token: string | undefined
   ): Promise<SendJobResult> {
     const startedAt = Date.now()
+    const jobId = job.id ?? ''
     let result: SendJobResult
     try {
+      this.assertNotAbandoned(jobId)
       const wayMs = await this.waitForOlder(lane, job)
       if (wayMs !== undefined) await this.makeWay(lane, job, token, wayMs)
       result = await lane.processor.run(
@@ -546,6 +588,8 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
             lane.dispatching = true
             try {
               await job.updateData({ ...job.data, dispatchedAt: Date.now() })
+              // Asked last: the add may have been given up while the job waited, or just now
+              this.assertNotAbandoned(jobId)
             } catch (error: unknown) {
               // The call to WhatsApp never started, so this is not an unknown outcome
               lane.dispatching = false
@@ -564,17 +608,26 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     } catch (error: unknown) {
       if (error instanceof DelayedError) throw error
       if (error instanceof SendJobYield) {
-        await this.putAside(job, token, this.config.SEND_NOT_READY_RETRY_MS, error.waitedMs)
+        await this.stepOut(lane, job, token, this.config.SEND_NOT_READY_RETRY_MS, error.waitedMs)
       }
       // Held by a cold-only rule: out of the lane until it is due, the next job takes the worker
       if (error instanceof SendJobDelayed) {
-        await this.putAside(job, token, error.delayMs, error.waitedMs)
+        await this.stepOut(lane, job, token, error.delayMs, error.waitedMs)
       }
-      result = this.unexpected(lane, job, error)
+      result =
+        error instanceof ServiceBusyError
+          ? failure(toErrorBody(error))
+          : this.unexpected(lane, job, error)
     } finally {
       lane.dispatching = false
     }
-    await this.finish(lane, job, result, startedAt)
+    // The mark stays until the end of the job is recorded (see `settle`): a job whose end is lost
+    // runs again, and must still not go out
+    const withdrawn =
+      this.abandoned.has(jobId) &&
+      !result.outcome.ok &&
+      result.outcome.error.code === 'QUEUE_UNAVAILABLE'
+    await this.finish(lane, job, result, startedAt, withdrawn)
     return result
   }
 
@@ -602,6 +655,28 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     throw new DelayedError()
   }
 
+  // For a job that must leave the lane now. When it cannot be put aside it is not failed either (it
+  // never started): the worker lets go of it without moving it, its lock expires and the stalled
+  // check queues it again.
+  private async stepOut(
+    lane: Lane,
+    job: Job<SendJobData, SendJobResult>,
+    token: string | undefined,
+    delayMs: number,
+    waitedMs: number
+  ): Promise<never> {
+    try {
+      return await this.putAside(job, token, delayMs, waitedMs)
+    } catch (error: unknown) {
+      if (error instanceof DelayedError) throw error
+      this.logger.error(
+        `[${lane.sessionId}] Could not put send job ${job.id ?? '?'} aside (${toErrorBody(error).code}); it is queued again when its lock expires`
+      )
+      // BullMQ leaves a job that ends with this error where it is
+      throw new DelayedError()
+    }
+  }
+
   // Goes to the delayed set for a moment so the older job runs first. If that cannot be done the job
   // runs now, out of order: a late message is better than one that was never sent.
   private async makeWay(
@@ -622,7 +697,7 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
 
   // After a restart the job that was put aside is promoted to the END of the waiting list once it is
   // due, behind the ones that never left it. Those take the first turn only to find it and make way,
-  // so the chat keeps its order. It reads the ids of the waiting and delayed jobs and one field of
+  // so the chat keeps its order. It reads the ids of the waiting, active and delayed jobs and one field of
   // each (the stamp), never the data: a backlog of media would otherwise be loaded on every turn.
   // Answers how long to make way: a moment when an older job is already waiting its turn, and until the
   // older one is due when it is only held (a cold send can be held for hours, and a turn every second of
@@ -635,12 +710,14 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
   ): Promise<number | undefined> {
     try {
       const client = this.redis.client
-      const [waiting, delayed] = await Promise.all([
+      const [waiting, active, delayed] = await Promise.all([
         client.lrange(lane.queue.toKey('wait'), 0, ORDER_CHECK_IDS - 1),
+        // With one worker, any other active job is one that was let go and waits for the stalled check
+        client.lrange(lane.queue.toKey('active'), 0, ORDER_CHECK_IDS - 1),
         client.zrange(lane.queue.toKey('delayed'), '0', String(ORDER_CHECK_IDS - 1), 'WITHSCORES')
       ])
       // The score of a delayed job is its due time in ms, times 0x1000 plus a counter
-      const others: { id: string; dueAt?: number }[] = waiting
+      const others: { id: string; dueAt?: number }[] = [...waiting, ...active]
         .filter(id => id !== job.id)
         .map(id => ({ id }))
       for (let i = 0; i + 1 < delayed.length; i += 2) {
@@ -698,7 +775,8 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     lane: Lane,
     job: Job<SendJobData, SendJobResult>,
     result: SendJobResult,
-    startedAt: number
+    startedAt: number,
+    withdrawn: boolean
   ): Promise<void> {
     const { outcome } = result
     await this.guarded(lane, 'metrics', () => {
@@ -708,6 +786,8 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
       return Promise.resolve()
     })
 
+    // A withdrawn job never reached WhatsApp: it says nothing about the health of the session
+    if (withdrawn) return
     await this.guarded(lane, 'health', async () => {
       const degraded = await this.policy.recordOutcome(
         lane.sessionId,
@@ -731,6 +811,7 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     result: SendJobResult
   ): Promise<void> {
     const jobId = job.id ?? ''
+    this.abandoned.delete(jobId)
     await this.guarded(lane, 'idempotency', () => this.recordIdempotency(job.data, result.outcome))
     const waiter = this.waiters.get(jobId)
     if (waiter) {

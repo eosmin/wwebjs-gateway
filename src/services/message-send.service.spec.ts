@@ -25,8 +25,9 @@ function build(
     queueDown?: boolean
   } = {}
 ) {
-  const send = jest.fn((_job: NewSendJob, _options: { waitMs?: number; requestHash?: string }) =>
-    Promise.resolve({ jobId: 'job-1', replayed: false })
+  const send = jest.fn(
+    (_job: NewSendJob, _options: { waitMs?: number; deadline?: number; requestHash?: string }) =>
+      Promise.resolve({ jobId: 'job-1', replayed: false })
   )
   const peek = jest.fn((_session: string, _key: string, _hash: string) =>
     Promise.resolve(options.replay)
@@ -49,7 +50,11 @@ function build(
     Promise.resolve(requested ?? (type === 'text' ? { typing: 'auto' as const } : undefined))
   )
   const service = new MessageSendService(
-    { SEND_SYNC_TIMEOUT_MS: 60_000 } as AppConfig,
+    {
+      WA_CALL_TIMEOUT_MS: 60_000,
+      SEND_SYNC_TIMEOUT_MS: 60_000,
+      SEND_ENQUEUE_TIMEOUT_MS: 5000
+    } as AppConfig,
     {
       requireReady: () => ({ getMessageById }) as unknown as WhatsAppClientPort
     } as unknown as SessionManager,
@@ -71,6 +76,85 @@ const parse = (body: unknown): SendMessageBody => SendMessageBody.parse(body)
 const request = { sessionId: 's', wait: true }
 
 describe('MessageSendService', () => {
+  // The HTTP backstop answers 504 after 185 s here, and the handler goes on: whatever it queues after
+  // that is a send the caller believes failed
+  describe('a request that took too long to prepare', () => {
+    const image = {
+      to: CHAT,
+      type: 'media',
+      source: { url: 'https://example.com/a.png' }
+    }
+    beforeEach(() => jest.useFakeTimers())
+    afterEach(() => jest.useRealTimers())
+
+    const slow = (media: { resolve: jest.Mock }, ms: number): void => {
+      media.resolve.mockImplementationOnce(
+        () =>
+          new Promise(resolve =>
+            setTimeout(() => resolve({ mimetype: 'image/png', data: 'QUJD' }), ms)
+          )
+      )
+    }
+
+    it('is refused with 503, nothing queued, instead of queued behind a 504', async () => {
+      const { service, send, media } = build()
+      slow(media, 168_000)
+
+      const outcome = service.send(request, parse(image)).catch((error: unknown) => error)
+      await jest.advanceTimersByTimeAsync(168_000)
+
+      expect(await outcome).toMatchObject({
+        code: 'PREPARATION_TIMEOUT',
+        status: 503,
+        nothingQueued: true,
+        details: { queued: false }
+      })
+      expect(send).not.toHaveBeenCalled()
+    })
+
+    it('hands the queue the moment the send may no longer be queued, counted from the start', async () => {
+      const { service, send, media } = build()
+      const start = Date.now()
+      slow(media, 100_000)
+
+      const outcome = service.send(request, parse(image))
+      await jest.advanceTimersByTimeAsync(100_000)
+      await outcome
+
+      // 185 s of the backstop, less 15 s for the queue and 2 s of margin
+      expect(send.mock.calls[0]?.[1]).toMatchObject({ waitMs: 60_000, deadline: start + 168_000 })
+    })
+
+    it.each([
+      [
+        'a reply',
+        (s: MessageSendService) =>
+          s.reply(request, 'm1', { to: CHAT, type: 'text', body: 'x' } as never)
+      ],
+      ['a forward', (s: MessageSendService) => s.forward(request, 'm1', CHAT)],
+      [
+        'a channel post',
+        (s: MessageSendService) =>
+          s.postToChannel(
+            request,
+            '1@newsletter',
+            ChannelPostBody.parse({ type: 'text', body: 'x' })
+          )
+      ]
+    ])('covers %s too', async (_name, run) => {
+      const { service, send, check } = build()
+      check.mockImplementationOnce(
+        () => new Promise(resolve => setTimeout(() => resolve({ decision: 'allow' }), 170_000))
+      )
+
+      const outcome = run(service).catch((error: unknown) => error)
+      await jest.advanceTimersByTimeAsync(170_000)
+
+      expect(await outcome).toMatchObject({ code: 'PREPARATION_TIMEOUT' })
+      expect(send).not.toHaveBeenCalled()
+    })
+  })
+
   describe('with the send queue down', () => {
     const channelBody = ChannelPostBody.parse({ type: 'text', body: 'x' })
 
@@ -142,6 +226,7 @@ describe('MessageSendService', () => {
     })
     expect(send.mock.calls[0]?.[1]).toEqual({
       waitMs: 60_000,
+      deadline: expect.any(Number) as number,
       requestHash: expect.stringMatching(/^[0-9a-f]{64}$/) as unknown
     })
   })
@@ -154,7 +239,7 @@ describe('MessageSendService', () => {
       parse({ to: CHAT, type: 'text', body: 'x' })
     )
 
-    expect(send.mock.calls[0]?.[1]).toEqual({})
+    expect(send.mock.calls[0]?.[1]).toEqual({ deadline: expect.any(Number) as number })
   })
 
   it('maps the common options one to one', async () => {
@@ -506,6 +591,7 @@ describe('MessageSendService', () => {
       })
       expect(send.mock.calls[0]?.[1]).toEqual({
         waitMs: 60_000,
+        deadline: expect.any(Number) as number,
         requestHash: expect.stringMatching(/^[0-9a-f]{64}$/) as unknown
       })
     })

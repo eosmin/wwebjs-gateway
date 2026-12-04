@@ -51,7 +51,12 @@ const ON_SESSION: ErrorCode[] = [
   'WHATSAPP_ERROR'
 ]
 const ON_GROUP: ErrorCode[] = [...ON_SESSION, 'CHAT_NOT_FOUND']
-const ON_PICTURE: ErrorCode[] = [...ON_GROUP, 'PAYLOAD_TOO_LARGE', 'MEDIA_FETCH_FAILED']
+const ON_PICTURE: ErrorCode[] = [
+  ...ON_GROUP,
+  'PAYLOAD_TOO_LARGE',
+  'MEDIA_FETCH_FAILED',
+  'PREPARATION_TIMEOUT'
+]
 
 const GROUP_ID = '120363000000000001@g.us'
 const USER_ID = '5215500000001@c.us'

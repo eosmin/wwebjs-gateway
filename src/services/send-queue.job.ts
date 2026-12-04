@@ -1,4 +1,4 @@
-import { AppError, type ErrorCode } from '../common/errors.js'
+import { ServiceBusyError, AppError, type ErrorCode } from '../common/errors.js'
 import type { JsonInput } from '../database/models.js'
 import type { MessageDto } from '../types/dto.js'
 import type { OutboundContent, SendOptions } from '../whatsapp/whatsapp-client.port.js'
@@ -91,3 +91,14 @@ export const failure = (error: SendErrorBody, hardFailure = false): SendJobResul
 // cast is safe because the result is JSON by construction.
 export const outcomeToJson = (outcome: SendJobOutcome): JsonInput =>
   JSON.parse(JSON.stringify(outcome)) as JsonInput
+
+// A send request that has no time left to be queued: its caller is about to get (or has got) a 504,
+// and a send queued now would go out behind it, twice if it is repeated without a key
+export const sendTooLate = (retryAfterMs: number): ServiceBusyError =>
+  new ServiceBusyError(
+    'PREPARATION_TIMEOUT',
+    Math.max(1, Math.ceil(retryAfterMs / 1000)),
+    true,
+    'The send took too long to prepare, so the message was not queued',
+    { queued: false }
+  )

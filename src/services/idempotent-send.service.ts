@@ -97,7 +97,10 @@ export class IdempotentSendService {
   // differ between two identical requests
   async send(
     job: NewSendJob,
-    { requestHash: given, ...options }: { waitMs?: number; requestHash?: string } = {}
+    {
+      requestHash: given,
+      ...options
+    }: { waitMs?: number; deadline?: number; requestHash?: string } = {}
   ): Promise<IdempotentSendResult> {
     const key = job.idempotencyKey
     if (key === undefined) return { ...(await this.queue.submit(job, options)), replayed: false }

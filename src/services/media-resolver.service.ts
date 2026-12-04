@@ -3,12 +3,14 @@ import { Inject, Injectable } from '@nestjs/common'
 import {
   NotFoundError,
   PayloadTooLargeError,
+  ServiceBusyError,
   UnprocessableError,
   ValidationError
 } from '../common/errors.js'
+import { MEDIA_TURN_WAIT_MS } from '../common/lib/call-limits.js'
 import { resolveMimetype } from '../common/lib/mime.js'
 import { downloadPublicFile } from '../common/lib/public-download.js'
-import { Semaphore } from '../common/lib/semaphore.js'
+import { Semaphore, SemaphoreWaitTimeout } from '../common/lib/semaphore.js'
 import { APP_CONFIG } from '../config/config.module.js'
 import type { AppConfig } from '../config/env.schema.js'
 import type { MediaSource } from '../types/messages.dto.js'
@@ -34,6 +36,23 @@ export class MediaResolverService {
     @Inject(SessionManager) private readonly sessions: SessionManager
   ) {
     this.downloads = new Semaphore(config.MEDIA_FETCH_CONCURRENCY)
+  }
+
+  // One download at a turn. A request that waits too long for its own is refused before it does
+  // anything: kept in line, it would be answered 504 and still go ahead afterwards
+  private async inTurn<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
+    try {
+      return await this.downloads.run(task, sessionId, MEDIA_TURN_WAIT_MS)
+    } catch (error: unknown) {
+      if (!(error instanceof SemaphoreWaitTimeout)) throw error
+      throw new ServiceBusyError(
+        'PREPARATION_TIMEOUT',
+        Math.ceil(this.config.MEDIA_FETCH_TIMEOUT_MS / 1000),
+        true,
+        'Too many media downloads are in progress, so this one did not get its turn in time',
+        { queued: false }
+      )
+    }
   }
 
   async resolve(sessionId: string, source: MediaSource): Promise<OutboundMedia> {
@@ -70,19 +89,17 @@ export class MediaResolverService {
     sessionId: string,
     source: Extract<MediaSource, { url: string }>
   ): Promise<OutboundMedia> {
-    const file = await this.downloads.run(
-      () =>
-        downloadPublicFile(source.url, {
-          // Its own policy: the URL is the caller's and the answer goes to a chat, so the hosts that
-          // webhooks may reach (and the development switch for them) are not open to it
-          policy: {
-            privateHostAllowlist: this.config.MEDIA_PRIVATE_HOST_ALLOWLIST,
-            allowPrivate: false
-          },
-          maxBytes: this.config.MAX_MEDIA_BYTES,
-          timeoutMs: this.config.MEDIA_FETCH_TIMEOUT_MS
-        }),
-      sessionId
+    const file = await this.inTurn(sessionId, () =>
+      downloadPublicFile(source.url, {
+        // Its own policy: the URL is the caller's and the answer goes to a chat, so the hosts that
+        // webhooks may reach (and the development switch for them) are not open to it
+        policy: {
+          privateHostAllowlist: this.config.MEDIA_PRIVATE_HOST_ALLOWLIST,
+          allowPrivate: false
+        },
+        maxBytes: this.config.MAX_MEDIA_BYTES,
+        timeoutMs: this.config.MEDIA_FETCH_TIMEOUT_MS
+      })
     )
     const mimetype = resolveMimetype(file.contentType, file.data)
     if (mimetype === undefined) {
@@ -102,7 +119,7 @@ export class MediaResolverService {
   private async fromMessage(sessionId: string, messageId: string): Promise<OutboundMedia> {
     // The browser hands the whole file over as base64, so it takes its turn like a download
     const client = this.sessions.requireReady(sessionId)
-    const media = await this.downloads.run(() => client.downloadMedia(messageId), sessionId)
+    const media = await this.inTurn(sessionId, () => client.downloadMedia(messageId))
     if (media === null) {
       throw new NotFoundError('NOT_FOUND', `Message ${messageId} has no media available`)
     }
