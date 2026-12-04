@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 
 import { Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common'
 import { DelayedError, Queue, Worker, type Job } from 'bullmq'
+import type { Redis } from 'ioredis'
 
 import { NotFoundError, ServiceBusyError, WhatsAppError } from '../common/errors.js'
 import { abortableSleep } from '../common/lib/abortable-sleep.js'
@@ -47,6 +48,8 @@ export const sendQueueName = (sessionId: string): string => `send-${sessionId}`
 const COMPLETED_KEPT_SECONDS = 3600
 const FAILED_KEPT_SECONDS = 86_400
 const CLOSE_TIMEOUT_MS = 15_000
+// The close of the lane of a deleted session: the graceful wait, the forced close and the queue
+const LANE_RETIRE_TIMEOUT_MS = 25_000
 // A job that makes way for an older one comes back after this long
 const STEP_ASIDE_MS = 1000
 // Putting a job aside is tried this many times, with a growing pause between the tries
@@ -106,6 +109,8 @@ interface Lane {
   dispatching: boolean
   // The files of ended jobs that are being dropped from Redis: the queue closes after them
   readonly discards: Set<Promise<void>>
+  // The connections BullMQ duplicated for this worker (its blocking commands)
+  readonly connections: Redis[]
 }
 
 // A caller that waits for the result of one job
@@ -129,6 +134,8 @@ export interface SubmitResult {
 export class SendQueueService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(SendQueueService.name)
   private readonly lanes = new Map<string, Promise<Lane>>()
+  // The discards of the queues of deleted sessions that have not ended yet
+  private readonly discarding = new Map<string, Promise<void>>()
   // The same lanes once open, for the synchronous reads
   private readonly settledLanes = new Map<string, Lane>()
   // Callers that wait for the result of a job (sync sends). One instance, so no QueueEvents needed.
@@ -165,7 +172,7 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
 
   // Opens a lane for every session so the jobs left by the last run drain as soon as it is ready
   async onModuleInit(): Promise<void> {
-    this.unsubscribeRemoved = this.sessions.onRemoved(id => this.drop(id))
+    this.unsubscribeRemoved = this.sessions.onDiscard(id => this.drop(id))
     this.watchdog.addBusyCheck(id => this.isSending(id))
     for (const session of await this.sessionRows.list()) await this.lane(session.id)
   }
@@ -620,10 +627,18 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     // `lane` is assigned below, before the worker can pick a job: it is created with `autorun: false`
     // eslint-disable-next-line prefer-const -- referenced by the processor callback below
     let lane!: Lane
-    const worker = new Worker<SendJobData, SendJobResult>(
-      sendQueueName(sessionId),
-      (job, token) => this.process(lane, job, token),
-      { connection: this.redis.client, concurrency: 1, autorun: false, maxStalledCount: MAX_STALLS }
+    const { result: worker, duplicates } = this.redis.collectDuplicates(
+      () =>
+        new Worker<SendJobData, SendJobResult>(
+          sendQueueName(sessionId),
+          (job, token) => this.process(lane, job, token),
+          {
+            connection: this.redis.client,
+            concurrency: 1,
+            autorun: false,
+            maxStalledCount: MAX_STALLS
+          }
+        )
     )
     worker.on('completed', (job, result) => {
       void this.settle(lane, job, result)
@@ -645,7 +660,8 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
       consecutiveHardFailures: 0,
       breakerTimer: undefined,
       dispatching: false,
-      discards: new Set()
+      discards: new Set(),
+      connections: duplicates
     }
     this.settledLanes.set(sessionId, lane)
     this.notifyQueuesChanged()
@@ -695,15 +711,20 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     this.notifyQueuesChanged()
   }
 
-  // The session was deleted: its worker stops, whatever it still held is discarded, and then the send
-  // policy forgets its budgets and flags (after the lane is closed, so no send can write them again;
-  // a new session with the same id must not inherit them)
+  // The session was deleted, or one is about to be created with an id that may have had one: the
+  // worker stops, whatever the queue still held is discarded, and then the send policy forgets its
+  // budgets and flags (after the lane is closed, so no send can write them again) and the idempotency
+  // keys are deleted. A new session with the same id must not inherit any of it.
   private async drop(sessionId: string): Promise<void> {
     try {
       await this.dropLane(sessionId)
     } finally {
-      // The state goes even when the queue could not be discarded; the failure still reaches the delete
-      await this.policy.forget(sessionId)
+      // The state goes even when the queue could not be discarded; the failure still reaches the caller
+      try {
+        await this.policy.forget(sessionId)
+      } finally {
+        await this.idempotency.deleteBySession(sessionId)
+      }
     }
   }
 
@@ -721,19 +742,51 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     this.lanes.delete(sessionId)
     this.pending.delete(sessionId)
     this.landed.delete(sessionId)
-    if (!pending) return
-    // A lane that never opened has nothing to close, but its queue may hold jobs
-    const lane = await pending.catch(() => undefined)
-    if (lane) await this.closeLane(lane)
+    await this.discard(sessionId, pending)
+    this.metrics.metrics.sendQueueDepth.remove({ session: sessionId })
+  }
+
+  // Closes the lane and removes every job of the queue of a session that is gone, each step bounded
+  // because the caller waits for it. What did not end in time is still on its way (a lane that is
+  // still opening, a discard Redis did not answer), and until it has ended no later call reports the
+  // id as discarded: a session created again with it would otherwise lose the jobs added after it.
+  private async discard(sessionId: string, pending: Promise<Lane> | undefined): Promise<void> {
+    const earlier = this.discarding.get(sessionId)
+    if (earlier) {
+      await withTimeout(
+        earlier.catch(() => undefined),
+        CLOSE_TIMEOUT_MS,
+        'earlier send queue discard'
+      )
+    }
+    const retired = this.retire(pending)
+    const discard = retired.then(() => this.obliterate(sessionId))
+    this.discarding.set(sessionId, discard)
+    const forget = (): void => {
+      if (this.discarding.get(sessionId) === discard) this.discarding.delete(sessionId)
+    }
+    discard.then(forget, forget)
+    // A close waits out a stuck job before it forces the worker, so it gets the longer bound
+    await withTimeout(retired, LANE_RETIRE_TIMEOUT_MS, 'send lane close')
+    await withTimeout(discard, CLOSE_TIMEOUT_MS, 'send queue discard')
+  }
+
+  // A lane that never opened has nothing to close, but its queue may hold jobs
+  private async retire(pending: Promise<Lane> | undefined): Promise<void> {
+    const lane = await pending?.catch(() => undefined)
+    if (!lane) return
+    await this.closeLane(lane)
+    // The session is gone for good: nothing reconnects for it again
+    for (const connection of lane.connections) this.redis.release(connection)
+  }
+
+  private async obliterate(sessionId: string): Promise<void> {
     const queue = new Queue(sendQueueName(sessionId), { connection: this.redis.client })
-    // Bounded, because the caller of the delete waits for this. A late obliterate still runs when Redis
-    // answers again
     try {
-      await withTimeout(queue.obliterate({ force: true }), CLOSE_TIMEOUT_MS, 'send queue discard')
+      await queue.obliterate({ force: true })
     } finally {
       await closeQueue(queue, this.redis.client, 'send queue close')
     }
-    this.metrics.metrics.sendQueueDepth.remove({ session: sessionId })
   }
 
   // ---- Processing ------------------------------------------------------------------------------
