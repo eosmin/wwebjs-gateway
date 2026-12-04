@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net'
 
 import type { NestFastifyApplication } from '@nestjs/platform-fastify'
 import { Test } from '@nestjs/testing'
-import { Queue } from 'bullmq'
+import { Job, Queue } from 'bullmq'
 
 import type { DeliveriesRepository } from '../../src/database/repositories/deliveries.repository.js'
 import type { DeliveryQueueService } from '../../src/services/delivery-queue.service.js'
@@ -122,7 +122,8 @@ describe('delivery processor (integration)', () => {
       WEBHOOK_PRIVATE_HOST_ALLOWLIST: LOOPBACK,
       WEBHOOK_MAX_ATTEMPTS: String(MAX_ATTEMPTS),
       WEBHOOK_BACKOFF_MS: '50',
-      WEBHOOK_TIMEOUT_MS: '3000'
+      WEBHOOK_TIMEOUT_MS: '3000',
+      SEND_ENQUEUE_TIMEOUT_MS: '1000'
     })
     const { AppModule } = await import('../../src/app.module.js')
     const { createFastifyAdapter } = await import('../../src/infra/logger/fastify-adapter.js')
@@ -278,6 +279,47 @@ describe('delivery processor (integration)', () => {
     expect(await job.getState()).toBe('completed')
     expect(received).toHaveLength(0)
   })
+
+  // The add lands after the event was left as a dead letter, and an idle worker takes the job before
+  // its removal does: only the retry may send it
+  it('sends a delivery whose add landed late only once, from the retry of its dead letter', async () => {
+    const { id } = await createWebhook()
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the queue as `this` below
+    const realAdd = Queue.prototype.add
+    let landed: Promise<unknown> = Promise.resolve()
+    let delayed = false
+    // Only the add of this event's delivery is late; any other add goes straight through
+    const slow = jest.spyOn(Queue.prototype, 'add').mockImplementation(function (
+      this: Queue,
+      ...args: Parameters<Queue['add']>
+    ) {
+      if (delayed || (args[1] as { webhookId?: string }).webhookId !== id) {
+        return realAdd.apply(this, args)
+      }
+      delayed = true
+      const late = new Promise(resolve => setTimeout(resolve, 1300)).then(() =>
+        realAdd.apply(this, args)
+      )
+      landed = late
+      return late
+    } as Queue['add'])
+    const locked = jest.spyOn(Job.prototype, 'remove').mockRejectedValueOnce(new Error('locked'))
+    try {
+      publish('message', { id: 'm-late', body: 'late' })
+      const [dead] = await deliveryOf(id, 'failed')
+      await landed
+      await new Promise(resolve => setTimeout(resolve, 500))
+      expect(received).toHaveLength(0)
+
+      const retried = await call('POST', `/v1/webhooks/${id}/deliveries/${dead?.id}/retry`)
+      expect(retried.statusCode).toBeLessThan(300)
+      await deliveryOf(id, 'success')
+      expect(received).toHaveLength(1)
+    } finally {
+      slow.mockRestore()
+      locked.mockRestore()
+    }
+  }, 20_000)
 
   it('never sends the real credential of a qr again from the stored copy', async () => {
     handle = () => Promise.resolve(500)

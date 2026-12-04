@@ -30,7 +30,12 @@ const ON_SESSION: ErrorCode[] = [
   'SESSION_NOT_READY',
   'WHATSAPP_ERROR'
 ]
-const ON_PICTURE: ErrorCode[] = [...ON_SESSION, 'PAYLOAD_TOO_LARGE', 'MEDIA_FETCH_FAILED']
+const ON_PICTURE: ErrorCode[] = [
+  ...ON_SESSION,
+  'PAYLOAD_TOO_LARGE',
+  'MEDIA_FETCH_FAILED',
+  'PREPARATION_TIMEOUT'
+]
 
 // The presence of the account and its profile (name, about text, picture)
 @Controller('v1/sessions')

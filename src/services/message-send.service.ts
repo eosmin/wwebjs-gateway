@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common'
 
 import { AppError, NotFoundError, ValidationError } from '../common/errors.js'
+import { sendBudgetMs } from '../common/lib/call-limits.js'
 import { canonicalJson } from '../common/lib/canonical-json.js'
 import { sha256Hex } from '../common/lib/crypto.js'
 import { isChannelId } from '../common/lib/wa-id.js'
@@ -16,7 +17,7 @@ import { IdempotentSendService } from './idempotent-send.service.js'
 import { MediaResolverService } from './media-resolver.service.js'
 import { RecipientResolverService } from './recipient-resolver.service.js'
 import { SendPolicyService } from './send-policy.service.js'
-import type { NewSendJob, SendJobOutcome } from './send-queue.job.js'
+import { sendTooLate, type NewSendJob, type SendJobOutcome } from './send-queue.job.js'
 
 const GROUP_INVITE_BASE = 'https://chat.whatsapp.com/'
 
@@ -33,6 +34,9 @@ export interface SendRequest {
   idempotencyKey?: string | undefined
   wait: boolean
 }
+
+// A request with the moment it may no longer be queued, counted from when it arrived
+type TimedRequest = SendRequest & { deadline: number }
 
 type AnyBody = SendMessageBody | ReplyMessageBody
 
@@ -80,7 +84,8 @@ export class MessageSendService {
     @Inject(HumanizeDefaultsService) private readonly humanizeDefaults: HumanizeDefaultsService
   ) {}
 
-  async send(request: SendRequest, body: SendMessageBody): Promise<SendResult> {
+  async send(received: SendRequest, body: SendMessageBody): Promise<SendResult> {
+    const request = this.timed(received)
     const hash = this.hashOf(request, { op: 'send', body })
     return (
       (await this.replayOf(request, hash)) ??
@@ -90,10 +95,11 @@ export class MessageSendService {
 
   // A reply is a send quoting the message; without `to` it goes to the chat the message is in
   async reply(
-    request: SendRequest,
+    received: SendRequest,
     messageId: string,
     body: ReplyMessageBody
   ): Promise<SendResult> {
+    const request = this.timed(received)
     const hash = this.hashOf(request, { op: 'reply', messageId, body })
     const replay = await this.replayOf(request, hash)
     if (replay) return replay
@@ -104,10 +110,11 @@ export class MessageSendService {
   // A post to a channel is a send like any other: same queue, policy, pacing and idempotency. Only
   // text and one media file can be posted, and a channel has no typing indicator to humanize with.
   async postToChannel(
-    request: SendRequest,
+    received: SendRequest,
     channelId: string,
     body: ChannelPostBody
   ): Promise<SendResult> {
+    const request = this.timed(received)
     const hash = this.hashOf(request, { op: 'channelPost', channelId, body })
     return (
       (await this.replayOf(request, hash)) ??
@@ -117,7 +124,8 @@ export class MessageSendService {
 
   // A forward is a send like any other: same queue, policy, pacing and idempotency. It has no
   // humanize (there is no text to type) and its outcome carries no message.
-  async forward(request: SendRequest, messageId: string, to: string): Promise<SendResult> {
+  async forward(received: SendRequest, messageId: string, to: string): Promise<SendResult> {
+    const request = this.timed(received)
     const hash = this.hashOf(request, { op: 'forward', messageId, to })
     const replay = await this.replayOf(request, hash)
     if (replay) return replay
@@ -134,6 +142,16 @@ export class MessageSendService {
       { sessionId: request.sessionId, chatId, content: { type: 'forward', messageId } },
       hash
     )
+  }
+
+  private timed(request: SendRequest): TimedRequest {
+    return { ...request, deadline: Date.now() + sendBudgetMs(this.config) }
+  }
+
+  // A request that has no time left is refused before it claims its key; the queue asks again right
+  // before the add
+  private assertInTime(request: TimedRequest): void {
+    if (Date.now() >= request.deadline) throw sendTooLate(this.config.SEND_ENQUEUE_TIMEOUT_MS)
   }
 
   // What makes two requests the same is the request as the caller wrote it (without `wait`, which is
@@ -160,7 +178,7 @@ export class MessageSendService {
 
   // The cheap checks come first: the policy can refuse a recipient before any media is downloaded
   private async submit(
-    request: SendRequest,
+    request: TimedRequest,
     body: AnyBody,
     to: string,
     quotedMessageId: string | undefined,
@@ -198,16 +216,18 @@ export class MessageSendService {
     )
   }
 
-  private enqueue(
-    request: SendRequest,
+  private async enqueue(
+    request: TimedRequest,
     base: NewSendJob,
     requestHash: string | undefined
   ): Promise<SendResult> {
+    this.assertInTime(request)
     const job: NewSendJob = {
       ...base,
       ...(request.idempotencyKey !== undefined && { idempotencyKey: request.idempotencyKey })
     }
     return this.sender.send(job, {
+      deadline: request.deadline,
       ...(request.wait && { waitMs: this.config.SEND_SYNC_TIMEOUT_MS }),
       ...(requestHash !== undefined && { requestHash })
     })

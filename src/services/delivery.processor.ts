@@ -24,6 +24,7 @@ import { closeWorker } from '../infra/redis/bullmq-close.js'
 import { RedisService } from '../infra/redis/redis.service.js'
 
 import {
+  DeliveryQueueService,
   CREDENTIAL_KEPT_SECONDS,
   DELIVERY_QUEUE_NAME,
   DeliveryJobData,
@@ -42,7 +43,7 @@ export class DeliveryAttemptFailed extends Error {
 }
 
 // What the processor reads of a BullMQ job: the tests hand it exactly this
-export type DeliveryJob = Pick<Job, 'data' | 'attemptsMade' | 'opts' | 'moveToDelayed'>
+export type DeliveryJob = Pick<Job, 'id' | 'data' | 'attemptsMade' | 'opts' | 'moveToDelayed'>
 
 const MIN_LOCK_MS = 30_000
 // The lock covers the address check (5 s), the request and the write of the row, and BullMQ renews
@@ -113,7 +114,8 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
     @Inject(RedisService) private readonly redis: RedisService,
     @Inject(WebhookService) private readonly webhooks: WebhookService,
     @Inject(DeliveriesRepository) private readonly deliveries: DeliveriesRepository,
-    @Inject(MetricsService) private readonly metrics: MetricsService
+    @Inject(MetricsService) private readonly metrics: MetricsService,
+    @Inject(DeliveryQueueService) private readonly queue: DeliveryQueueService
   ) {}
 
   onModuleInit(): void {
@@ -156,6 +158,7 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
     // Retrying a job that is not a delivery would only fail again
     if (!parsed.success) throw new UnrecoverableError('The job is not a delivery')
     const { webhookId } = parsed.data
+    if (this.dropAbandoned(job, parsed.data.deliveryId)) return 'dropped'
 
     // A webhook that does not answer holds each of its requests for WEBHOOK_TIMEOUT_MS: without a
     // limit, its deliveries would take every slot of the worker and the other webhooks would wait.
@@ -183,6 +186,13 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
     } finally {
       this.release(webhookId)
     }
+  }
+
+  // Its add was given up and the delivery left as a dead letter, which a retry sends
+  private dropAbandoned(job: DeliveryJob, deliveryId: string): boolean {
+    if (job.id === undefined || !this.queue.takeAbandoned(job.id)) return false
+    this.drop(deliveryId, 'its add was not confirmed and it is a dead letter')
+    return true
   }
 
   private async deferForDatabase(job: DeliveryJob, token: string | undefined): Promise<void> {
@@ -222,6 +232,9 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
       await this.giveUp(deliveryId, NO_CREDENTIAL)
       return 'dropped'
     }
+
+    // Asked again: the time limit of the add can run out while the reads above are made
+    if (this.dropAbandoned(job, deliveryId)) return 'dropped'
 
     const last = job.attemptsMade + 1 >= (job.opts.attempts ?? 1)
     const outcome = await this.send(webhook, deliveryId, envelope)
