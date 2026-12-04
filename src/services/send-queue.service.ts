@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 
 import { Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common'
 import { DelayedError, Queue, Worker, type Job } from 'bullmq'
+import type { Redis } from 'ioredis'
 
 import { NotFoundError, ServiceBusyError, WhatsAppError } from '../common/errors.js'
 import { abortableSleep } from '../common/lib/abortable-sleep.js'
@@ -106,6 +107,8 @@ interface Lane {
   dispatching: boolean
   // The files of ended jobs that are being dropped from Redis: the queue closes after them
   readonly discards: Set<Promise<void>>
+  // The connections BullMQ duplicated for this worker (its blocking commands)
+  readonly connections: Redis[]
 }
 
 // A caller that waits for the result of one job
@@ -129,6 +132,8 @@ export interface SubmitResult {
 export class SendQueueService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(SendQueueService.name)
   private readonly lanes = new Map<string, Promise<Lane>>()
+  // The discards of the queues of deleted sessions that have not ended yet
+  private readonly discarding = new Map<string, Promise<void>>()
   // The same lanes once open, for the synchronous reads
   private readonly settledLanes = new Map<string, Lane>()
   // Callers that wait for the result of a job (sync sends). One instance, so no QueueEvents needed.
@@ -165,7 +170,7 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
 
   // Opens a lane for every session so the jobs left by the last run drain as soon as it is ready
   async onModuleInit(): Promise<void> {
-    this.unsubscribeRemoved = this.sessions.onRemoved(id => this.drop(id))
+    this.unsubscribeRemoved = this.sessions.onDiscard(id => this.drop(id))
     this.watchdog.addBusyCheck(id => this.isSending(id))
     for (const session of await this.sessionRows.list()) await this.lane(session.id)
   }
@@ -620,10 +625,18 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     // `lane` is assigned below, before the worker can pick a job: it is created with `autorun: false`
     // eslint-disable-next-line prefer-const -- referenced by the processor callback below
     let lane!: Lane
-    const worker = new Worker<SendJobData, SendJobResult>(
-      sendQueueName(sessionId),
-      (job, token) => this.process(lane, job, token),
-      { connection: this.redis.client, concurrency: 1, autorun: false, maxStalledCount: MAX_STALLS }
+    const { result: worker, duplicates } = this.redis.collectDuplicates(
+      () =>
+        new Worker<SendJobData, SendJobResult>(
+          sendQueueName(sessionId),
+          (job, token) => this.process(lane, job, token),
+          {
+            connection: this.redis.client,
+            concurrency: 1,
+            autorun: false,
+            maxStalledCount: MAX_STALLS
+          }
+        )
     )
     worker.on('completed', (job, result) => {
       void this.settle(lane, job, result)
@@ -645,7 +658,8 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
       consecutiveHardFailures: 0,
       breakerTimer: undefined,
       dispatching: false,
-      discards: new Set()
+      discards: new Set(),
+      connections: duplicates
     }
     this.settledLanes.set(sessionId, lane)
     this.notifyQueuesChanged()
@@ -695,9 +709,10 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     this.notifyQueuesChanged()
   }
 
-  // The session was deleted: its worker stops, whatever it still held is discarded, and then the send
-  // policy forgets its budgets and flags (after the lane is closed, so no send can write them again;
-  // a new session with the same id must not inherit them)
+  // The session was deleted, or one is about to be created with an id that may have had one: the
+  // worker stops, whatever the queue still held is discarded, and then the send policy forgets its
+  // budgets and flags (after the lane is closed, so no send can write them again; a new session with
+  // the same id must not inherit them)
   private async drop(sessionId: string): Promise<void> {
     try {
       await this.dropLane(sessionId)
@@ -721,19 +736,40 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     this.lanes.delete(sessionId)
     this.pending.delete(sessionId)
     this.landed.delete(sessionId)
-    if (!pending) return
     // A lane that never opened has nothing to close, but its queue may hold jobs
-    const lane = await pending.catch(() => undefined)
-    if (lane) await this.closeLane(lane)
-    const queue = new Queue(sendQueueName(sessionId), { connection: this.redis.client })
-    // Bounded, because the caller of the delete waits for this. A late obliterate still runs when Redis
-    // answers again
-    try {
-      await withTimeout(queue.obliterate({ force: true }), CLOSE_TIMEOUT_MS, 'send queue discard')
-    } finally {
-      await closeQueue(queue, this.redis.client, 'send queue close')
+    const lane = await pending?.catch(() => undefined)
+    if (lane) {
+      await this.closeLane(lane)
+      // The session is gone for good: nothing reconnects for it again
+      for (const connection of lane.connections) this.redis.release(connection)
     }
+    await this.discardQueue(sessionId)
     this.metrics.metrics.sendQueueDepth.remove({ session: sessionId })
+  }
+
+  // Removes every job of the queue of a session that is gone. Bounded, because the caller waits for
+  // it. A discard that Redis did not answer in time is still on its way, and until it has ended no
+  // later call reports the id as discarded: a session created again with it would otherwise lose the
+  // jobs added after that late discard.
+  private async discardQueue(sessionId: string): Promise<void> {
+    const earlier = this.discarding.get(sessionId)
+    if (earlier) {
+      await withTimeout(
+        earlier.catch(() => undefined),
+        CLOSE_TIMEOUT_MS,
+        'earlier send queue discard'
+      )
+    }
+    const queue = new Queue(sendQueueName(sessionId), { connection: this.redis.client })
+    const discard = queue.obliterate({ force: true }).finally(async () => {
+      await closeQueue(queue, this.redis.client, 'send queue close')
+    })
+    this.discarding.set(sessionId, discard)
+    const forget = (): void => {
+      if (this.discarding.get(sessionId) === discard) this.discarding.delete(sessionId)
+    }
+    discard.then(forget, forget)
+    await withTimeout(discard, CLOSE_TIMEOUT_MS, 'send queue discard')
   }
 
   // ---- Processing ------------------------------------------------------------------------------
