@@ -94,6 +94,9 @@ run, and each workflow asks for the least it needs.
 - `WhatsApp Web build watch` starts with no permissions. Its job that opens a browser can only read the
   repository, and only the two jobs that report (one for a new build, one for a sweep that failed) can
   write issues; neither checks out the repository ([operations](operations.md)).
+- `Weekly image scan` starts with no permissions. Its job that builds and scans the image can only
+  read the repository; only the job that reports a run that did not pass can write issues, and it does
+  not check out the repository ([operations](operations.md)).
 
 Actions are pinned by commit hash, and Dependabot updates them weekly.
 Scheduled workflows are paused by GitHub after 60 days without activity in the repository: see
