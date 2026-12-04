@@ -384,6 +384,122 @@ describe('DeliveryProcessor', () => {
       expect(old.moveToDelayed).toHaveBeenCalledTimes(1)
     })
 
+    it('brings a held QR code back when its life ends, however long the pause', async () => {
+      const { processor } = setup({
+        env: { ...quick, WEBHOOK_BREAKER_COOLDOWN_MS: '3600000' },
+        webhooks: [webhook({ events: ['*', 'qr'] })]
+      })
+      await pauseIt(processor)
+      const fresh = job({
+        data: {
+          deliveryId: 'd1',
+          webhookId: 'w1',
+          envelope: envelope({
+            event: 'qr',
+            data: { qr: 'fresh-once' },
+            timestamp: new Date().toISOString()
+          })
+        }
+      })
+
+      await expect(processor.process(fresh, 'token')).rejects.toBeInstanceOf(DelayedError)
+
+      expect(movedFor(fresh)).toBeLessThanOrEqual(300_001)
+    })
+
+    it.each(['failed', 'success'] as const)(
+      'drops an old delivery whose row is already %s: the job is not its only copy',
+      async status => {
+        const { processor, failUnqueued, row } = setup({ env: quick })
+        await pauseIt(processor)
+        // The write of before landed and its answer was lost
+        failUnqueued.mockResolvedValue(false)
+        row.current = { id: 'd1', webhookId: 'w1', status }
+        const old = job({ timestamp: Date.now() - 3_600_001 })
+
+        await expect(processor.process(old, 'token')).resolves.toBe('dropped')
+
+        expect(old.moveToDelayed).not.toHaveBeenCalled()
+      }
+    )
+
+    it('says once that the database is down, not once per held delivery', async () => {
+      const { processor, failUnqueued } = setup({ env: quick })
+      await pauseIt(processor)
+      const down = new Error('down')
+      down.name = 'DatabaseDownError'
+      failUnqueued.mockRejectedValue(down)
+      logged.length = 0
+
+      for (let index = 0; index < 3; index += 1) {
+        const old = job({ timestamp: Date.now() - 3_600_001 })
+        await expect(processor.process(old, 'token')).rejects.toBeInstanceOf(DelayedError)
+      }
+
+      expect(logged.filter(line => line.includes('database'))).toHaveLength(1)
+    })
+
+    it('gives the try of a pause to the next delivery when the database is down for it', async () => {
+      const { processor, require, breaker } = setup({ env: quick })
+      await pauseIt(processor)
+      later(60_000)
+      const down = new Error('down')
+      down.name = 'DatabaseDownError'
+      require.mockRejectedValueOnce(down)
+      await expect(processor.process(job())).rejects.toBeInstanceOf(DelayedError)
+      answer = () => ({ status: 200 })
+
+      await expect(processor.process(job())).resolves.toBe('delivered')
+
+      expect(breaker.pauseOf('w1')).toBeNull()
+    })
+
+    it('gives the try of a pause back when the limit refuses it', async () => {
+      const { processor, breaker } = setup({
+        env: { ...quick, WEBHOOK_MAX_CONCURRENT_PER_WEBHOOK: '1' }
+      })
+      await pauseIt(processor)
+      let open: () => void = () => undefined
+      gate = new Promise<void>(resolve => {
+        open = resolve
+      })
+      const arrival = new Promise<void>(resolve => {
+        arrived = resolve
+      })
+      // A ping takes the only slot, and is still out when the pause ends
+      const ping = processor.process(
+        job({
+          data: { deliveryId: 'd1', webhookId: 'w1', envelope: envelope({ event: 'ping', seq: 0 }) }
+        })
+      )
+      const pinged = expect(ping).rejects.toBeInstanceOf(DeliveryAttemptFailed)
+      await arrival
+      later(60_000)
+      await expect(processor.process(job())).rejects.toBeInstanceOf(DelayedError)
+
+      expect('pass' in breaker.admit('w1')).toBe(true)
+      open()
+      await pinged
+    })
+
+    it('does not send a QR code that grew old while it was sent back', async () => {
+      const { processor, failUnqueued } = setup({ webhooks: [webhook({ events: ['*', 'qr'] })] })
+      const returned = job({
+        attemptsStarted: 3,
+        attemptsMade: 1,
+        data: {
+          deliveryId: 'd1',
+          webhookId: 'w1',
+          envelope: envelope({ event: 'qr', data: { qr: 'fresh-once' } })
+        }
+      })
+
+      await expect(processor.process(returned)).resolves.toBe('dropped')
+
+      expect(received).toHaveLength(0)
+      expect(failUnqueued).toHaveBeenCalledWith('d1', expect.stringContaining('expired'))
+    })
+
     it('does not hold a QR code past its life', async () => {
       const { processor, failUnqueued } = setup({
         env: quick,
@@ -457,32 +573,45 @@ describe('DeliveryProcessor', () => {
       expect(attempts).toHaveLength(1)
     })
 
-    it.each([
-      [1, 500],
-      [9, 500],
-      [10, 1000],
-      [11, 2000],
-      [40, 8000]
-    ])(
-      'waits longer in the queue the more a delivery was sent back (start %i: %i ms)',
-      async (attemptsStarted, base) => {
-        const { open, arrival } = hold()
-        const { processor } = setup({ env: limited })
-        const first = processor.process(job())
-        await arrival
-        const waiting = job({ attemptsStarted })
-        jest.spyOn(Math, 'random').mockReturnValue(0)
-        const before = Date.now()
+    it('waits longer in the queue the more the limit sent a delivery back', async () => {
+      const { open, arrival } = hold()
+      const { processor } = setup({ env: limited })
+      const first = processor.process(job())
+      await arrival
+      const waiting = job()
+      jest.spyOn(Math, 'random').mockReturnValue(0)
+      const now = Date.now()
+      jest.spyOn(Date, 'now').mockReturnValue(now)
 
+      for (let sent = 0; sent < 14; sent += 1) {
         await expect(processor.process(waiting, 'token')).rejects.toBeInstanceOf(DelayedError)
-
-        const [until] = (waiting.moveToDelayed as jest.Mock).mock.calls[0] as [number]
-        expect(until - before).toBeGreaterThanOrEqual(base)
-        expect(until - before).toBeLessThan(base + 200)
-        open()
-        await first
       }
-    )
+
+      const waits = (waiting.moveToDelayed as jest.Mock).mock.calls.map(
+        call => (call as [number])[0] - now
+      )
+      expect(waits).toEqual([...Array<number>(9).fill(500), 1000, 2000, 4000, 8000, 8000])
+      open()
+      await first
+    })
+
+    // A job held by a pause or by a database outage has started many times without the limit
+    it('does not count the starts the limit did not send back', async () => {
+      const { open, arrival } = hold()
+      const { processor } = setup({ env: limited })
+      const first = processor.process(job())
+      await arrival
+      const returning = job({ attemptsStarted: 40 })
+      jest.spyOn(Math, 'random').mockReturnValue(0)
+      const now = Date.now()
+      jest.spyOn(Date, 'now').mockReturnValue(now)
+
+      await expect(processor.process(returning, 'token')).rejects.toBeInstanceOf(DelayedError)
+
+      expect((returning.moveToDelayed as jest.Mock).mock.calls[0]).toEqual([now + 500, 'token'])
+      open()
+      await first
+    })
 
     it('lets as many deliveries through as the limit says, and defers the next', async () => {
       const { open, arrival } = hold()

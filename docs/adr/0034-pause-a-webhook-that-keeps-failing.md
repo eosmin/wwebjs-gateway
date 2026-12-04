@@ -21,7 +21,10 @@ the worker every 0.5 to 1 s.
 
 ## Consequences
 
-- No event is lost: a held delivery is a pending row with a job, and an old one a dead letter that `retry-failed` sends.
+- The pause loses no event: a held delivery is a pending row with a job, and an old one a dead letter that `retry-failed`
+  sends. The limit every deferral has stays: if Redis refuses to take the job back eight times, the pass spends an
+  attempt, and a job without a row can run out of them.
+- The hold is at most 24 h, the shortest retention of the rows, so a held delivery still has its row when it gives up.
 - A receiver that is down for longer than the hold needs `retry-failed` afterwards, as it did once the attempts ran out;
   with inline media the dead letter has no file, as before.
 - A healthy webhook that rejects 20 events in a row is paused too, and then gets one try a minute until one passes.

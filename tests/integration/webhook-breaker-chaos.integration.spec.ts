@@ -132,15 +132,16 @@ describe('a webhook paused by the circuit breaker (chaos)', () => {
     receiver.failAll(500)
 
     const ids = emit(BACKLOG)
-    await eventually(async () => (await allRows(id)).length === BACKLOG, { what: 'the backlog' })
     await eventually(async () => (await pauseOf(id)) !== null, { what: 'the pause' })
+    // Counted as the pause is seen: only the requests already out can add to the threshold
+    expect(receiver.requests.length).toBeLessThanOrEqual(THRESHOLD + CONCURRENCY)
+    await eventually(async () => (await allRows(id)).length === BACKLOG, { what: 'the backlog' })
     const before = receiver.requests.length
     const watched = 5 * COOLDOWN_MS
     await new Promise(resolve => setTimeout(resolve, watched))
 
     // One try per pause, where every event would have cost an attempt of its own
     expect(receiver.requests.length - before).toBeLessThanOrEqual(watched / COOLDOWN_MS + 1)
-    expect(before).toBeLessThanOrEqual(THRESHOLD + CONCURRENCY)
     expect((await allRows(id)).filter(row => row.status === 'pending')).toHaveLength(BACKLOG)
 
     receiver.failAll(undefined)

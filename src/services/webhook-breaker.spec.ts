@@ -51,6 +51,11 @@ describe('WebhookBreaker', () => {
     expect(config.WEBHOOK_BREAKER_MAX_HOLD_MS).toBe(3_600_000)
   })
 
+  // A held delivery needs its row to become a dead letter: it must give up before the purge takes it
+  it('refuses to hold a delivery as long as the shortest retention of the rows', () => {
+    expect(() => parseEnv({ ...TEST_ENV, WEBHOOK_BREAKER_MAX_HOLD_MS: '86400001' })).toThrow()
+  })
+
   it('pauses a webhook at the threshold of failures in a row, and says so once', async () => {
     const { breaker, metrics } = setup()
     fail(breaker, 2)

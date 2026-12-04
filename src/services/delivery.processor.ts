@@ -99,6 +99,7 @@ const NOT_SUBSCRIBED = 'The webhook no longer receives this event'
 const NOT_COMPLETED = 'The delivery could not be completed'
 const EXPIRED_CREDENTIAL = 'The credential expired while the database was down'
 const EXPIRED_WHILE_PAUSED = 'The credential expired while the webhook was paused'
+const EXPIRED_WHILE_WAITING = 'The credential expired while the delivery waited'
 const PAUSED_TOO_LONG = 'The webhook was paused for too long; retry the delivery once it answers'
 
 type SendOutcome =
@@ -113,17 +114,21 @@ function carriesRedactedCredential(event: string, data: unknown): boolean {
   return typeof data === 'object' && data !== null && Object.values(data).includes(REDACTED)
 }
 
-// How long a delivery sent back by the limit waits, from how often it was sent back before. BullMQ
-// counts every start of a job, and only some of them were attempts.
-function deferDelayMs({ attemptsStarted, attemptsMade }: DeliveryJob): number {
-  const sentBack = Math.max(0, attemptsStarted - 1 - attemptsMade)
+// How long a delivery sent back by the limit waits, from how often the limit sent it back before
+function deferDelayMs(sentBack: number): number {
   const doublings = Math.max(0, sentBack - DEFER_STEADY)
   return Math.min(DEFER_MAX_MS, DEFER_MS * 2 ** doublings)
 }
 
-const isExpiredCredential = ({ event, timestamp }: DeliveryJobData['envelope']): boolean =>
-  REDACTED_EVENTS.includes(event) &&
-  Date.now() - Date.parse(timestamp) > CREDENTIAL_KEPT_SECONDS * 1000
+const credentialLifeMs = ({ timestamp }: DeliveryJobData['envelope']): number =>
+  Date.parse(timestamp) + CREDENTIAL_KEPT_SECONDS * 1000 - Date.now()
+
+const isExpiredCredential = (envelope: DeliveryJobData['envelope']): boolean =>
+  REDACTED_EVENTS.includes(envelope.event) && credentialLifeMs(envelope) < 0
+
+// BullMQ counts every start of a job: more starts than attempts means it was sent back to wait
+const wasSentBack = ({ attemptsStarted, attemptsMade }: DeliveryJob): boolean =>
+  attemptsStarted - 1 > attemptsMade
 
 // Sends the deliveries of the queue (TDD §6.9): one POST per attempt, signed with the secret the
 // webhook has at that moment, to the URL it has at that moment, after the address check has run
@@ -146,6 +151,11 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
   // The deliveries of each webhook in flight in this process. The gateway runs as one instance, so
   // memory is the right place for the count (a second instance would hold a limit of its own).
   private readonly inFlight = new Map<string, number>()
+  // How often the limit sent each waiting job back
+  private readonly limited = new Map<string, number>()
+  // Until when no dead letter is written after the database failed one: a held backlog would
+  // otherwise try, and log, one write per job
+  private deadLettersAfter = 0
   // An outage defers every job: one line per interval says so
   private readonly databaseDown = new LogThrottle(DATABASE_LOG_INTERVAL_MS)
 
@@ -217,11 +227,12 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
     // limit, its deliveries would take every slot of the worker and the other webhooks would wait
     if (!this.acquire(webhookId)) {
       pass.release()
-      const base = deferDelayMs(job)
+      const base = deferDelayMs(this.countLimited(job.id))
       await this.moveBack(job, token, () => base + Math.random() * base)
       // BullMQ leaves the job in the delayed set, and the attempt does not count
       throw new DelayedError()
     }
+    this.forgetLimited(job.id)
     try {
       return await this.attempt(job, parsed.data, pass)
     } catch (error: unknown) {
@@ -243,6 +254,18 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  // The times the limit had sent this job back before this one
+  private countLimited(jobId: string | undefined): number {
+    if (jobId === undefined) return 0
+    const before = this.limited.get(jobId) ?? 0
+    this.limited.set(jobId, before + 1)
+    return before
+  }
+
+  private forgetLimited(jobId: string | undefined): void {
+    if (jobId !== undefined) this.limited.delete(jobId)
+  }
+
   // A delivery of a paused webhook waits in the queue, without spending an attempt. One that has
   // waited past WEBHOOK_BREAKER_MAX_HOLD_MS goes to the dead letters, but only when its row takes its
   // place: a job whose row is missing or cannot be written is the only copy of the event, and stays.
@@ -252,6 +275,7 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
     { deliveryId, envelope }: DeliveryJobData,
     retryInMs: number
   ): Promise<DeliveryOutcome> {
+    this.forgetLimited(job.id)
     if (isExpiredCredential(envelope)) {
       await this.giveUp(deliveryId, EXPIRED_WHILE_PAUSED)
       return 'dropped'
@@ -259,20 +283,37 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
     const tooOld = Date.now() - job.timestamp > this.config.WEBHOOK_BREAKER_MAX_HOLD_MS
     if (tooOld && (await this.deadLetter(deliveryId, PAUSED_TOO_LONG))) return 'dropped'
     const jitter = this.config.WEBHOOK_BREAKER_COOLDOWN_MS * HOLD_JITTER
-    await this.moveBack(job, token, () => retryInMs + Math.random() * jitter)
+    await this.moveBack(job, token, () => {
+      const wait = retryInMs + Math.random() * jitter
+      // A credential comes back when its life ends, to be dropped then
+      if (!REDACTED_EVENTS.includes(envelope.event)) return wait
+      return Math.min(wait, credentialLifeMs(envelope) + 1)
+    })
     throw new DelayedError()
   }
 
-  // True once the pending row of the delivery is a dead letter
+  // True when the row of the delivery says the job has nothing left to do: it is a dead letter now,
+  // or it already was one or delivered (a write whose answer was lost)
   private async deadLetter(deliveryId: string, reason: string): Promise<boolean> {
+    if (Date.now() < this.deadLettersAfter) return false
     try {
-      const moved = await this.deliveries.failUnqueued(deliveryId, reason)
-      if (moved) this.drop(deliveryId, reason.toLowerCase())
-      return moved
+      if (await this.deliveries.failUnqueued(deliveryId, reason)) {
+        this.drop(deliveryId, reason.toLowerCase())
+        return true
+      }
     } catch (error: unknown) {
-      this.logger.error(`Delivery ${deliveryId} could not be marked failed: ${errorKind(error)}`)
+      if (isDatabaseUnavailable(error)) {
+        this.deadLettersAfter = Date.now() + DATABASE_DEFER_MS
+        this.logDatabaseDown()
+      } else {
+        this.logger.error(`Delivery ${deliveryId} could not be marked failed: ${errorKind(error)}`)
+      }
       return false
     }
+    const row = await this.readDelivery(deliveryId)
+    if (row === undefined || row.status === 'pending') return false
+    this.drop(deliveryId, `its row is already ${row.status}`)
+    return true
   }
 
   // Its add was given up and the delivery left as a dead letter, which a retry sends
@@ -283,12 +324,15 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
   }
 
   private async deferForDatabase(job: DeliveryJob, token: string | undefined): Promise<void> {
-    const line = this.databaseDown.next()
-    if (line !== undefined) {
-      const more = line.suppressed === 0 ? '' : ` (${line.suppressed} more since the last line)`
-      this.logger.error(`The database cannot be reached; deliveries wait for it${more}`)
-    }
+    this.logDatabaseDown()
     await this.moveBack(job, token, () => DATABASE_DEFER_MS * (1 + Math.random()))
+  }
+
+  private logDatabaseDown(): void {
+    const line = this.databaseDown.next()
+    if (line === undefined) return
+    const more = line.suppressed === 0 ? '' : ` (${line.suppressed} more since the last line)`
+    this.logger.error(`The database cannot be reached; deliveries wait for it${more}`)
   }
 
   private async moveBack(
@@ -341,6 +385,12 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
     }
     if (carriesRedactedCredential(envelope.event, envelope.data)) {
       await this.giveUp(deliveryId, NO_CREDENTIAL)
+      return 'dropped'
+    }
+
+    // A qr or a pairing code that waited past its life is of no use, and still a credential
+    if (wasSentBack(job) && isExpiredCredential(envelope)) {
+      await this.giveUp(deliveryId, EXPIRED_WHILE_WAITING)
       return 'dropped'
     }
 

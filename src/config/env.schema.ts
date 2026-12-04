@@ -416,7 +416,7 @@ export const envSchema = z
     WEBHOOK_BREAKER_COOLDOWN_MS: count(60000, { min: 1000, max: 3600000 }).describe(
       'Milliseconds between two tries of a paused webhook'
     ),
-    WEBHOOK_BREAKER_MAX_HOLD_MS: count(3600000, { min: 1000 }).describe(
+    WEBHOOK_BREAKER_MAX_HOLD_MS: count(3600000, { min: 1000, max: 86400000 }).describe(
       'Milliseconds after it was queued that a delivery of a paused webhook stays in the queue; past it, it goes to the dead letters, where a retry sends it, so a webhook that stays down cannot fill Redis'
     ),
     WEBHOOK_INLINE_MEDIA_MAX_BYTES: count(5242880).describe(

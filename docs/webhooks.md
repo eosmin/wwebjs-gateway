@@ -10,6 +10,7 @@ The routes under `/v1/webhooks` (TDD §6.9 and §6.11). A webhook is a URL the g
 | `webhooks.update` | `PATCH /v1/webhooks/:id` | `200` with the webhook |
 | `webhooks.delete` | `DELETE /v1/webhooks/:id` | `204`, no body |
 | `webhooks.rotateSecret` | `POST /v1/webhooks/:id/rotate-secret` | `200` with the webhook and the new `secret` |
+| `webhooks.resume` | `POST /v1/webhooks/:id/resume` | `200` with the webhook, no longer [paused](#a-webhook-that-keeps-failing-is-paused) |
 | `webhooks.test` | `POST /v1/webhooks/:id/test` | `202` with the pending delivery of a `ping` |
 | `webhooks.listDeliveries` | `GET /v1/webhooks/:id/deliveries` | `200` with `{ items, nextCursor }` |
 | `webhooks.retryDelivery` | `POST /v1/webhooks/:id/deliveries/:deliveryId/retry` | `202` with the delivery |
@@ -23,7 +24,7 @@ An admin key (the bootstrap key, or a database key without a session) reaches ev
 
 ## A webhook
 
-`{ id, sessionId, url, events, enabled, mediaMode, includeRaw, createdAt }`.
+`{ id, sessionId, url, events, enabled, mediaMode, includeRaw, createdAt, paused }`. `paused` is `null` unless the [circuit breaker](#a-webhook-that-keeps-failing-is-paused) holds the webhook.
 
 - `sessionId`: the session whose events are delivered. `null` is the events of every session, which only an admin key can create. The session of a webhook never changes: delete it and create another.
 - `url`: `http` or `https` on a public host. The address check runs when the webhook is created or changed, and again before every delivery, so a name that later resolves to a private address stops working. Targets on a private network (such as `http://bot:3000`) need `WEBHOOK_PRIVATE_HOST_ALLOWLIST`. `ALLOW_PRIVATE_WEBHOOK_TARGETS` lets private and loopback targets through for development; the gateway refuses to start with it on when `NODE_ENV=production`, and the cloud metadata and link-local addresses (`169.254.0.0/16`, `fe80::/10`, Alibaba's `100.100.100.200`, `fd00:ec2::254`, `fd00:ec2::23`, `fd20:ce::254`, `fd00:c1::a9fe:a9fe`, `192.0.0.192`, `fd00:42::42`) stay blocked even when it is on; the name of the URL must still resolve ([config](config-reference.md)).
@@ -117,11 +118,12 @@ While it is paused:
 - Its deliveries **wait in the queue**: no request is made, no attempt is spent, and their rows stay `pending`. New events are queued as always.
 - Once every `WEBHOOK_BREAKER_COOLDOWN_MS` (default one minute) one delivery tries the webhook. If it succeeds the pause ends; if it fails it spends that attempt and the pause goes on.
 - A delivery that was queued more than `WEBHOOK_BREAKER_MAX_HOLD_MS` ago (default one hour) goes to the **dead letters**, saying the webhook was paused, so a receiver that stays down cannot fill Redis. `retry-failed` sends it. A delivery whose row could not be stored has no dead letter to go to and stays in the queue.
-- A held `qr` or `code` is dropped once it is older than five minutes, as during a database outage.
+- A `qr` or `code` that waited past five minutes is not sent: it goes to the dead letters, as during a database outage.
+- If Redis refuses to take a delivery back, the delivery spends an attempt, as with any deferral; one without a row can run out of them that way.
 
 The pause shows as `paused` in the webhook (`since`, `consecutiveFailures`, `nextAttemptAt`), as one warning in the log and in `gw_webhook_pauses_total` (alert `GatewayWebhookPaused`).
 
-It ends when a delivery or a `test` ping succeeds (a ping is never held), with `POST /v1/webhooks/:id/resume`, or when the webhook is changed or its secret rotated. After a resume the held deliveries go out as their waits end, within about a minute and a quarter with the default pause. The ones already in the dead letters need `retry-failed`; call it after the webhook answers, since a delivery queued while it is paused waits like the rest.
+It ends when a delivery or a `test` ping succeeds (a ping is never held), with `POST /v1/webhooks/:id/resume`, or when the webhook is changed or its secret rotated. After a resume the held deliveries go out as their waits end, within about a minute and a quarter with the default pause; one that failed an attempt waits its retry backoff first (about 21 minutes at most with the defaults). The ones already in the dead letters need `retry-failed`; call it after the webhook answers, since a delivery queued while it is paused waits like the rest.
 
 The pause lives in the memory of the process: a restart tries every webhook again.
 
@@ -234,7 +236,7 @@ Each purge runs even when another fails, and a failed run is tried again (3 atte
 
 **Stale `pending` deliveries.** A delivery is `pending` while a job will still try it. A second job, every 10 minutes, looks at the `pending` rows older than 2 minutes and asks the queue about each one. Age alone never decides: a row whose job is waiting for its next retry is left alone however old it is. A row whose job already finished is settled at once; a row with **no job at all** is settled only once it is older than 30 minutes.
 
-When an attempt ends the job, the processor returns one word, which BullMQ keeps with the finished job: `delivered` (the receiver answered `2xx`) or `dropped` (the job ended without an attempt: the webhook was deleted or belongs to another, the delivery was already `success`, the webhook is disabled or no longer names the event, or the event was stored without its credential). It is only that word: never the URL, the secret, the signature or the payload.
+When an attempt ends the job, the processor returns one word, which BullMQ keeps with the finished job: `delivered` (the receiver answered `2xx`) or `dropped` (the job ended without an attempt: the webhook was deleted or belongs to another, the delivery was already `success`, the webhook is disabled or no longer names the event, the event was stored without its credential, a `qr` or `code` expired while it waited, or a paused webhook held the delivery too long or its row was already a dead letter). It is only that word: never the URL, the secret, the signature or the payload.
 
 | What the queue holds for the row | What the sweep does |
 | --- | --- |
