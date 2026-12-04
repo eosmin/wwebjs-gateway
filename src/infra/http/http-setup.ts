@@ -5,7 +5,7 @@ import { HttpStatus } from '@nestjs/common'
 import type { NestFastifyApplication } from '@nestjs/platform-fastify'
 import type { FastifyInstance } from 'fastify'
 
-import { ErrorCode } from '../../common/errors.js'
+import { ERROR_DEFINITIONS, ErrorCode } from '../../common/errors.js'
 import { hasNul } from '../../common/lib/nul.js'
 import type { AppConfig } from '../../config/env.schema.js'
 import { REQUEST_ID_HEADER } from '../logger/logger.config.js'
@@ -34,6 +34,33 @@ export async function setupHttp(
       exposedHeaders: [REQUEST_ID_HEADER, 'retry-after']
     })
   }
+}
+
+// What the supervisor and the monitoring read while the gateway drains
+export const PROBE_ROUTES: ReadonlySet<string> = new Set(['/health', '/ready', '/metrics'])
+// About what a restart takes
+export const SHUTDOWN_RETRY_AFTER_S = 5
+
+// From the first stop signal the gateway takes no new work (TDD §6.14). The server stays open, so the
+// probes answer and a client gets a refusal it can read instead of a connection error; `connection:
+// close` sends its next request to the next process. Refused before the body is read.
+export function refuseWhileStopping(instance: FastifyInstance, isStopping: () => boolean): void {
+  instance.addHook('onRequest', async (request, reply) => {
+    if (!isStopping() || PROBE_ROUTES.has(request.routeOptions.url ?? '')) return
+    void reply.headers({
+      [REQUEST_ID_HEADER]: request.id,
+      'retry-after': String(SHUTDOWN_RETRY_AFTER_S),
+      connection: 'close'
+    })
+    return reply.status(ERROR_DEFINITIONS[ErrorCode.SHUTTING_DOWN].status).send({
+      error: {
+        code: ErrorCode.SHUTTING_DOWN,
+        message: ERROR_DEFINITIONS[ErrorCode.SHUTTING_DOWN].meaning,
+        details: { queued: false },
+        requestId: request.id
+      }
+    })
+  })
 }
 
 // Postgres cannot store U+0000, so a request that carries one in its body, query or params would

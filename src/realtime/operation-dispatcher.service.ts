@@ -20,12 +20,13 @@ import {
   type RegisteredOperation
 } from '../api/operation-registry.service.js'
 import { currentPrincipalFactory } from '../common/decorators/auth.decorators.js'
-import { NotFoundError, ValidationError } from '../common/errors.js'
+import { NotFoundError, ServiceBusyError, ValidationError } from '../common/errors.js'
 import { TimeoutInterceptor } from '../common/interceptors/timeout.interceptor.js'
 import { hasNul } from '../common/lib/nul.js'
 import { type Principal, assertScope, assertSessionAccess } from '../common/principal.js'
 import { APP_CONFIG } from '../config/config.module.js'
 import type { AppConfig } from '../config/env.schema.js'
+import { SHUTDOWN_RETRY_AFTER_S } from '../infra/http/http-setup.js'
 
 const IDEMPOTENCY_HEADER = 'idempotency-key'
 const PATH_PARAM = /:([A-Za-z_]\w*)/g
@@ -89,6 +90,8 @@ export class OperationDispatcherService implements OnApplicationBootstrap {
   private readonly serializer: NestInterceptor
   private readonly timeout: TimeoutInterceptor
 
+  private refusing = false
+
   constructor(
     @Inject(OperationRegistryService) private readonly registry: OperationRegistryService,
     @Inject(Reflector) reflector: Reflector,
@@ -120,7 +123,18 @@ export class OperationDispatcherService implements OnApplicationBootstrap {
     return this.registry.list().flatMap(({ meta }) => (meta.socket ? [meta.socket.command] : []))
   }
 
+  // From the first stop signal no command runs, as no HTTP request does; the connections stay open for
+  // the events of the work in flight
+  refuseCommands(): void {
+    this.refusing = true
+  }
+
   async dispatch(principal: Principal, command: SocketCommand): Promise<unknown> {
+    if (this.refusing) {
+      throw new ServiceBusyError('SHUTTING_DOWN', SHUTDOWN_RETRY_AFTER_S, true, undefined, {
+        queued: false
+      })
+    }
     const operation = this.registry.getByCommand(command.op)
     if (operation === undefined) {
       throw new NotFoundError('NOT_FOUND', `There is no socket command "${command.op}"`)
