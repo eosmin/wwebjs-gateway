@@ -9,6 +9,7 @@ import { z } from 'zod'
 import { APP_CONFIG } from '../config/config.module.js'
 import type { AppConfig } from '../config/env.schema.js'
 import { PrismaService } from '../database/prisma.service.js'
+import { MetricsService } from '../infra/metrics/metrics.service.js'
 import { RedisService } from '../infra/redis/redis.service.js'
 import { HealthResult, type HealthResultDto } from '../types/system.dto.js'
 import { isDataPathWritable } from '../whatsapp/data-path.js'
@@ -33,7 +34,8 @@ export class ReadinessService {
     @Inject(HealthIndicatorService) private readonly indicators: HealthIndicatorService,
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(RedisService) private readonly redis: RedisService,
-    @Inject(APP_CONFIG) private readonly config: Pick<AppConfig, 'WWEBJS_DATA_PATH'>
+    @Inject(APP_CONFIG) private readonly config: Pick<AppConfig, 'WWEBJS_DATA_PATH'>,
+    @Inject(MetricsService) private readonly metrics: MetricsService
   ) {}
 
   // The first thing a stop signal does (TDD §6.14): Terminus only flips to `shutting_down` in
@@ -101,6 +103,7 @@ export class ReadinessService {
   private logFailure(raw: unknown): void {
     const reasons = failureReasons.safeParse(raw)
     const down = Object.entries(reasons.success ? (reasons.data.error ?? {}) : {})
+    for (const [dependency] of down) this.metrics.metrics.dependencyUnavailable.inc({ dependency })
     this.logger.warn(
       `Health check failed: ${down.map(([name, { message }]) => `${name} (${message ?? 'no reason'})`).join(', ')}`
     )

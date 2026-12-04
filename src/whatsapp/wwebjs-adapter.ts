@@ -82,6 +82,7 @@ import {
   type CauseCode,
   describeCause,
   driftOf,
+  type WaCallObservation,
   sanitize,
   isPageWaitTimeout,
   isPuppeteerFailure,
@@ -108,6 +109,7 @@ import type {
   ClientEvent,
   ClientEventListener,
   ClientEventName,
+  CallListener,
   DriftListener,
   SkippedEventListener,
   CreateChannelOptions,
@@ -337,6 +339,7 @@ export class WwebjsAdapter implements WhatsAppClientPort {
   private readonly listeners = new Set<ClientEventListener>()
   private readonly skippedListeners = new Set<SkippedEventListener>()
   private readonly driftListeners = new Set<DriftListener>()
+  private readonly callListeners = new Set<CallListener>()
   // Calls received, so that `rejectCall` finds the wwebjs object of the call it is asked about
   private readonly calls = new Map<string, wwebjs.Call>()
   private readonly guardedBrowsers = new WeakSet<object>()
@@ -373,10 +376,42 @@ export class WwebjsAdapter implements WhatsAppClientPort {
     const timeoutMs = LONG_CALLS.has(operation)
       ? Math.max(this.config.WA_CALL_TIMEOUT_MS, LONG_CALL_TIMEOUT_MS)
       : this.config.WA_CALL_TIMEOUT_MS
-    return await runWaCall(operation, timeoutMs, call, error => {
-      this.logCause(operation, error)
-      this.notifyDrift(error)
-    })
+    return await this.measured(operation, timeoutMs, call, error => this.notifyDrift(error))
+  }
+
+  // Every call that reaches the library goes through here: its cause is logged when it fails, and the
+  // listeners of the metrics are told how long it took
+  private async measured<T>(
+    operation: string,
+    timeoutMs: number,
+    call: () => Promise<T>,
+    onFailure: (error: unknown) => void
+  ): Promise<T> {
+    const started = performance.now()
+    let failure: CauseCode | undefined
+    try {
+      return await runWaCall(operation, timeoutMs, call, error => {
+        failure = describeCause(error).code
+        this.logCause(operation, error)
+        onFailure(error)
+      })
+    } finally {
+      this.notifyCall({
+        operation,
+        seconds: (performance.now() - started) / 1000,
+        ...(failure !== undefined && { failure })
+      })
+    }
+  }
+
+  private notifyCall(observation: WaCallObservation): void {
+    for (const listener of [...this.callListeners]) {
+      try {
+        listener(observation)
+      } catch (listenerError: unknown) {
+        this.logger.warn(`A call listener failed (${errorKind(listenerError)})`)
+      }
+    }
   }
 
   // Why a call failed, for the log: the error that reaches the caller says only what failed, so this
@@ -721,6 +756,13 @@ export class WwebjsAdapter implements WhatsAppClientPort {
     }
   }
 
+  onCall(listener: CallListener): () => void {
+    this.callListeners.add(listener)
+    return () => {
+      this.callListeners.delete(listener)
+    }
+  }
+
   onDrift(listener: DriftListener): () => void {
     this.driftListeners.add(listener)
     return () => {
@@ -1015,12 +1057,11 @@ export class WwebjsAdapter implements WhatsAppClientPort {
     this.starting = starting
     let waitTimedOut = false
     try {
-      await runWaCall(
+      await this.measured(
         'initialize',
         Math.max(this.config.WA_CALL_TIMEOUT_MS, INITIALIZE_TIMEOUT_MS),
         () => starting,
         error => {
-          this.logCause('initialize', error)
           waitTimedOut = isPageWaitTimeout(error)
         }
       )

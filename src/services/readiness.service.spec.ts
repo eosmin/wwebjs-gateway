@@ -8,6 +8,7 @@ import { Test, type TestingModule } from '@nestjs/testing'
 
 import { APP_CONFIG } from '../config/config.module.js'
 import { PrismaService } from '../database/prisma.service.js'
+import { MetricsService } from '../infra/metrics/metrics.service.js'
 import { RedisService } from '../infra/redis/redis.service.js'
 
 import { ReadinessService } from './readiness.service.js'
@@ -18,6 +19,15 @@ describe('ReadinessService', () => {
   let moduleRef: TestingModule
   let dataPath: string
   let service: ReadinessService
+  let metrics: MetricsService
+
+  const unavailable = async (): Promise<Record<string, number>> =>
+    Object.fromEntries(
+      (await metrics.metrics.dependencyUnavailable.get()).values.map(value => [
+        String(value.labels.dependency),
+        value.value
+      ])
+    )
 
   beforeEach(async () => {
     dataPath = await mkdtemp(join(tmpdir(), 'wwebjs-ready-'))
@@ -29,11 +39,13 @@ describe('ReadinessService', () => {
         ReadinessService,
         { provide: PrismaService, useValue: { $queryRaw: queryRaw } },
         { provide: RedisService, useValue: { client: { ping } } },
-        { provide: APP_CONFIG, useValue: { WWEBJS_DATA_PATH: dataPath } }
+        { provide: APP_CONFIG, useValue: { WWEBJS_DATA_PATH: dataPath } },
+        MetricsService
       ]
     }).compile()
     await moduleRef.init()
     service = moduleRef.get(ReadinessService)
+    metrics = moduleRef.get(MetricsService)
   })
 
   afterEach(async () => {
@@ -54,6 +66,22 @@ describe('ReadinessService', () => {
       }
     })
     expect(JSON.stringify(result)).not.toContain('must not reach the result')
+  })
+
+  it('counts every check that finds a dependency down, by dependency', async () => {
+    await service.readiness()
+    // Seeded at 0, so the first failure already shows as an increase
+    expect(await unavailable()).toEqual({ postgres: 0, redis: 0, dataPath: 0 })
+
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation()
+    queryRaw.mockRejectedValue(new Error('down'))
+    await service.readiness()
+    await service.readiness()
+    queryRaw.mockResolvedValue([])
+    ping.mockRejectedValue(new Error('down'))
+    await service.readiness()
+
+    expect(await unavailable()).toEqual({ postgres: 2, redis: 1, dataPath: 0 })
   })
 
   it('answers shutting_down at once after beginShutdown, without probing anything', async () => {

@@ -144,8 +144,19 @@ describe('send queue (integration)', () => {
     return gauge?.values.find(value => value.labels['session'] === sessionId)?.value
   }
 
+  // The metrics of the service booted last
+  let measured = new MetricsService()
+
+  const refusals = async (): Promise<Record<string, number>> =>
+    Object.fromEntries(
+      (await measured.metrics.sendRefused.get()).values
+        .filter(value => value.value > 0)
+        .map(value => [String(value.labels.reason), value.value])
+    )
+
   const brokenMetrics = (onMetric?: () => void): MetricsService => {
     const metrics = new MetricsService()
+    measured = metrics
     if (onMetric) jest.spyOn(metrics.metrics.sends, 'inc').mockImplementation(onMetric)
     return metrics
   }
@@ -1245,6 +1256,31 @@ describe('send queue (integration)', () => {
   })
 
   // Redis keeps the whole job, base64 media included, so the number of jobs alone does not bound it
+  describe('why a lane that does not open refuses a send', () => {
+    it.each([
+      ['out_of_memory', "OOM command not allowed when used memory > 'maxmemory'. script: abc"],
+      ['other', 'something that is not Redis being slow']
+    ])('is counted as %s', async (reason, message) => {
+      const service = await boot()
+      // A session whose queue is not open yet: those of the rows are opened at boot
+      const fresh = `${sessionId}-${reason}`
+      // As ioredis names what Redis refuses
+      const failure = Object.assign(new Error(message), {
+        name: reason === 'out_of_memory' ? 'ReplyError' : 'Error'
+      })
+      const resume = jest.spyOn(Queue.prototype, 'resume').mockRejectedValueOnce(failure)
+      try {
+        await expect(service.submit(text('a', { sessionId: fresh }))).rejects.toMatchObject({
+          code: 'QUEUE_UNAVAILABLE'
+        })
+
+        expect(await refusals()).toEqual({ [reason]: 1 })
+      } finally {
+        resume.mockRestore()
+      }
+    })
+  })
+
   describe('the byte budget', () => {
     const SIZE = 900_000
     // Two media jobs of this size fit in the budget of a session, a third does not
@@ -1283,6 +1319,7 @@ describe('send queue (integration)', () => {
         nothingQueued: true,
         details: { scope: 'session', measure: 'bytes', limit: 2_000_000 }
       })
+      expect(await refusals()).toEqual({ session_bytes: 1 })
       // A text still fits in what is left
       await expect(service.submit(text('small'))).resolves.toMatchObject({})
     })
@@ -1309,6 +1346,7 @@ describe('send queue (integration)', () => {
           code: 'SEND_QUEUE_FULL',
           details: { scope: 'global', measure: 'bytes', limit: 3_000_000 }
         })
+        expect(await refusals()).toEqual({ global_bytes: 1 })
 
         // Jobs that leave Redis by another road (expired, removed by hand) free their room at once
         await withQueue(sessionId, queue => queue.drain(true))
