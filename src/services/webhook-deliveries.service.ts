@@ -25,6 +25,7 @@ import type {
 
 import {
   DeliveryEnvelope,
+  DeliveryQueueFullError,
   DeliveryQueueService,
   QueueUnconfirmedError
 } from './delivery-queue.service.js'
@@ -300,9 +301,11 @@ export class WebhookDeliveriesService {
       const unconfirmed = error instanceof QueueUnconfirmedError
       const what = unconfirmed
         ? 'The delivery queue (Redis) did not confirm the delivery in time, so it may or may not be sent.'
-        : 'The delivery queue (Redis) is not reachable, so the delivery was not queued.'
+        : error instanceof DeliveryQueueFullError
+          ? 'The delivery queue has no room for the delivery, so it was not queued.'
+          : 'The delivery queue (Redis) is not reachable, so the delivery was not queued.'
       const where = deadLettered
-        ? 'It is stored as a dead letter, and `retry` can send it once Redis is back'
+        ? 'It is stored as a dead letter, and `retry` can send it once the queue takes it'
         : 'It could not be marked failed, so it stays pending until the sweep of stale deliveries closes it'
       throw new ServiceBusyError(
         'QUEUE_UNAVAILABLE',

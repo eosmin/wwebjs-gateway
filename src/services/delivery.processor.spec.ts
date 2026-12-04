@@ -197,6 +197,7 @@ describe('DeliveryProcessor', () => {
   function setup(
     options: { webhooks?: (Webhook | undefined)[]; env?: Record<string, string> } = {}
   ) {
+    const ended = jest.fn((_job: unknown) => Promise.resolve())
     const hooks = options.webhooks ?? [webhook()]
     let reads = 0
     const require = jest.fn((id: string) => {
@@ -236,11 +237,13 @@ describe('DeliveryProcessor', () => {
       { findById, recordAttempt, failUnqueued } as unknown as DeliveriesRepository,
       metrics,
       {
-        takeAbandoned: (jobId: string) => abandoned.delete(jobId)
+        takeAbandoned: (jobId: string) => abandoned.delete(jobId),
+        ended
       } as unknown as DeliveryQueueService,
       breaker
     )
     return {
+      ended,
       abandoned,
       breaker,
       processor,
@@ -1561,6 +1564,21 @@ describe('DeliveryProcessor', () => {
 
       expect(failUnqueued).toHaveBeenCalledTimes(1)
       expect(logged.join('\n')).toContain('could not be marked failed')
+    })
+
+    it('tells the queue about every job that will not run again, and only those', () => {
+      const { worker, ended } = start()
+      const onFailed = worker.handlers.get('failed') as (j: unknown, e: Error) => void
+      const onCompleted = worker.handlers.get('completed') as (j: unknown) => void
+      const retried = { ...job({ attemptsMade: 1, attempts: 3 }), id: '1' }
+      const gaveUp = { ...job({ attemptsMade: 3, attempts: 3 }), id: '2', finishedOn: 5 }
+      const done = { ...job(), id: '3', finishedOn: 6 }
+
+      onFailed(retried, new Error('x'))
+      onFailed(gaveUp, new Error('x'))
+      onCompleted(done)
+
+      expect(ended.mock.calls.map(([ran]) => ran)).toEqual([gaveUp, done])
     })
 
     it('logs the errors of the worker, which would otherwise be uncaught', () => {

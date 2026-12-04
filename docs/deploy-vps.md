@@ -102,9 +102,10 @@ What the file does:
 
 - **Unhealthy is a state, not an action:** Docker does not restart the container for it, and nothing
   notifies you. Watch `deploy/compose.sh ps`, or `/ready` and the disk from your own monitoring.
-- **Sizing `REDIS_MAXMEMORY`:** well above `SEND_QUEUE_MAX_BYTES_TOTAL` (256 MiB by default), with room
-  for the deliveries, which have no byte budget. Leave the host memory for the browsers, PostgreSQL and
-  the copy Redis makes while it rewrites its AOF.
+- **Sizing `REDIS_MAXMEMORY`:** well above `SEND_QUEUE_MAX_BYTES_TOTAL` plus
+  `WEBHOOK_QUEUE_MAX_BYTES_TOTAL` (256 MiB each by default), with room for what has no byte budget
+  (finished jobs, held events). Leave the host memory for the browsers, PostgreSQL and the copy Redis
+  makes while it rewrites its AOF.
 - **`POSTGRES_PASSWORD`** is applied when the database is created. Changing the file later does not change
   the database: run `ALTER ROLE gateway PASSWORD …` too.
 - **Outgoing traffic is not restricted:** Compose cannot filter by destination, and the browser can reach

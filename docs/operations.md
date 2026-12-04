@@ -47,11 +47,11 @@ WhatsApp Web is not a fixed program. It ships a new build every few hours (three
 **Symptoms.**
 - A `502` (`WHATSAPP_ERROR`) whose cause in the logs reads `[signature] <module>.<function> is not available in WhatsApp Web <build>`, or `[lazy-module] <module> is not available ...`, or a `TypeError` in `PAGE_ERROR`: a function the library calls is gone or has another shape.
 - Sessions logged out (`gw_logout_total`, the `LOGOUT` warning with `logoutReason`), or a session that goes back to `created` without anyone asking.
-- Events dropped (`gw_events_skipped_total`), a calls hook that stops reporting, media that fails.
+- Events dropped (`gw_events_skipped_total`), incoming calls that stop arriving (`GatewayWhatsAppCallHookMissing`, see the table below for its limit), media that fails.
 - Two builds at once (`GatewayWhatsAppWebBuildsMixed`) or an unknown one (`GatewayWhatsAppWebBuildUnknown`).
 
 **Steps.**
-1. **Confirm the build.** `GET /ready` and `GET /v1/system/info` (the `wwebVersion` of each session) and `gw_wa_web_build_info`. Compare with `WWEB_VERIFIED_BUILD` if you set it: a session on another build logs a warning when it becomes ready. The last build checked live is in `sessions.md`.
+1. **Confirm the build.** `GET /ready` and `GET /v1/system/info` (the `wwebVersion` of each session) and `gw_wa_web_build_info`. With `WWEB_VERIFIED_BUILD` set, a session on another build has `wwebBuildVerified: false` there and logs a warning when it becomes ready (a version in another form is `false` too, without that warning: it is the build `unknown` of the gauge). The last build checked live is in `sessions.md`.
 2. **Do not retry blindly.** A failure after a send was dispatched has an unknown outcome; sends are idempotent with `Idempotency-Key`, so repeat only with the same key. After a logout, do not link the number again at once.
 3. **Look at the two watches.** `wwebjs release watch` (`.github/workflows/wwebjs-watch.yml`) opens one issue when npm has a newer `whatsapp-web.js`: if a newer library exists, read its notes, since fixes for new builds often arrive there first. `WhatsApp Web build watch` (`.github/workflows/wa-web-watch.yml`) looks at the build WhatsApp serves; see "Watching the WhatsApp Web build" below. A break can come without any release of the library.
 4. **Find what changed, without an account.** Follow the procedure of `sessions.md` ("Checking an upgrade of whatsapp-web.js with a real account", step 5 and the probe for modules): open WhatsApp Web in a browser of your own with a throwaway profile (never a profile of a session), without linking anything, and read the signature of the functions in the `[signature]` message. Compare with what `node_modules/whatsapp-web.js/src` passes. The findings of earlier rounds are in the plan (`IMPLEMENTATION_PLAN.md`, 10.4) and in the patch (`patches/whatsapp-web.js@1.34.8.patch`): a function that changed from positional arguments to one object is fixed there, with a test that uses a fake `window`.
@@ -95,6 +95,9 @@ A person, never the workflow. Do it when a build has passed the checks, or when 
 | --- | --- | --- |
 | warn | `WhatsApp Web build changed from X to Y` | A session became ready on a build different from the last one seen |
 | warn | `WhatsApp Web build X is not the verified build Y` | `WWEB_VERIFIED_BUILD` is set and this session runs another build (once per build) |
+| warn | `Incoming calls will not be reported: this WhatsApp Web build has no call hook` | Checked each time a session becomes ready: the patch found neither function it wraps |
+| warn | `Looking for the call hook failed` | The page could not be asked; nothing is concluded |
+| metric | `gw_wa_call_hook_missing` | Ready sessions without the hook. `0` does not prove calls arrive: a build can keep the functions and stop calling them (only a real call shows that) |
 | warn | `WhatsApp Web reported a LOGOUT (…, logoutReason=N)` | WhatsApp Web logged the session out; `0` fatal failure of the page, `1` sync failure, `2` initial history sync timeout, `3` account locked, none: unlinked on the phone or revoked |
 | debug | `WhatsApp Web page: …`, `…page before the logout: …` | The few fixed console lines about a reload or logout (numbers and addresses masked) |
 | metric | `gw_wa_web_build_info{version}` | Sessions per build; more than one version is a mixed fleet |

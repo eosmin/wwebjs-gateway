@@ -811,6 +811,145 @@ describe('SessionManager status machine', () => {
     })
   })
 
+  describe('the call hook of each ready session', () => {
+    const hookless = async (built: Built): Promise<number> =>
+      (await built.metrics.metrics.waCallHookMissing.get()).values[0]?.value ?? 0
+    const warnings = (warn: jest.SpyInstance): string =>
+      warn.mock.calls.map((call: unknown[]) => String(call[0])).join('\n')
+    const startWith = async (
+      built: Built,
+      hook: () => boolean | Promise<boolean>
+    ): Promise<Awaited<ReturnType<typeof startSession>>> => {
+      built.sessions.seed({ id: ID, linkedAt: NOW })
+      const client = await startSession(built)
+      client.script('hasCallHook', hook)
+      await makeReady(built, client)
+      return client
+    }
+
+    it('counts nothing and says nothing when the hook is there', async () => {
+      const built = build()
+      const warn = jest.spyOn(Logger.prototype, 'warn')
+
+      const client = await startWith(built, () => true)
+
+      expect(client.callsOf('hasCallHook')).toHaveLength(1)
+      expect(await hookless(built)).toBe(0)
+      expect(warnings(warn)).not.toContain('call hook')
+    })
+
+    it('counts and warns of a ready session without it, and the session stays ready', async () => {
+      const built = build()
+      const warn = jest.spyOn(Logger.prototype, 'warn')
+
+      await startWith(built, () => false)
+
+      expect(await hookless(built)).toBe(1)
+      expect(warnings(warn)).toContain(`[${ID}] Incoming calls will not be reported`)
+      expect(built.manager.status(ID)).toBe('ready')
+    })
+
+    it('stops counting a session that leaves ready', async () => {
+      const built = build()
+      const client = await startWith(built, () => false)
+
+      client.emit({ event: 'disconnected', data: { reason: 'NAVIGATION' } })
+      await flush()
+
+      expect(await hookless(built)).toBe(0)
+    })
+
+    it('stops counting a session that is removed', async () => {
+      const built = build()
+      await startWith(built, () => false)
+
+      await built.manager.remove(ID)
+
+      expect(await hookless(built)).toBe(0)
+    })
+
+    it('forgets it when a later ready of the same client finds the hook', async () => {
+      const built = build()
+      let installed = false
+      const client = await startWith(built, () => installed)
+      expect(await hookless(built)).toBe(1)
+
+      installed = true
+      await makeReady(built, client)
+
+      expect(await hookless(built)).toBe(0)
+    })
+
+    // The disconnect waits its turn behind `ready`, then drops what the check counted
+    it('does not leave counted a session that disconnects while the page is asked', async () => {
+      const built = build()
+      built.sessions.seed({ id: ID, linkedAt: NOW })
+      const client = await startSession(built)
+      let answer: (installed: boolean) => void = () => undefined
+      client.script(
+        'hasCallHook',
+        () =>
+          new Promise<boolean>(resolve => {
+            answer = resolve
+          })
+      )
+      const ready = makeReady(built, client)
+      await flush()
+
+      client.emit({ event: 'disconnected', data: { reason: 'NAVIGATION' } })
+      await flush()
+      answer(false)
+      await ready
+      await flush()
+
+      expect(await hookless(built)).toBe(0)
+    })
+
+    it('applies the account settings without waiting for the page to answer', async () => {
+      const built = build()
+      built.sessions.seed({ id: ID, linkedAt: NOW, settings: { backgroundSync: true } })
+      const client = await startSession(built)
+      let answer: (installed: boolean) => void = () => undefined
+      client.script(
+        'hasCallHook',
+        () =>
+          new Promise<boolean>(resolve => {
+            answer = resolve
+          })
+      )
+      const ready = makeReady(built, client)
+      await flush()
+
+      expect(client.callsOf('setBackgroundSync')).toHaveLength(1)
+      answer(true)
+      await ready
+    })
+
+    it('drops the earlier verdict when a later ready cannot ask the page', async () => {
+      const built = build()
+      const client = await startWith(built, () => false)
+      expect(await hookless(built)).toBe(1)
+
+      client.script('hasCallHook', () => Promise.reject(new Error('detached')))
+      // A `ready` on its own: the session never left ready, so nothing else forgot the verdict
+      client.emit({ event: 'ready', data: {} })
+      await flush()
+
+      expect(await hookless(built)).toBe(0)
+    })
+
+    it('does not call it missing when the page cannot be asked', async () => {
+      const built = build()
+      const warn = jest.spyOn(Logger.prototype, 'warn')
+
+      await startWith(built, () => Promise.reject(new Error('detached')))
+
+      expect(await hookless(built)).toBe(0)
+      expect(warnings(warn)).toContain('Looking for the call hook failed')
+      expect(built.manager.status(ID)).toBe('ready')
+    })
+  })
+
   it('logs the reason of a disconnect that is not a logout too', async () => {
     const built = build()
     built.sessions.seed({ id: ID, linkedAt: NOW })

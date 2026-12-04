@@ -12,6 +12,7 @@ import { parseEnv } from '../config/env.schema.js'
 import { MessageDto } from '../types/dto.js'
 import { WA_EVENTS, type WaEventName } from '../types/events.js'
 
+import { CALL_HOOK_PROBE } from './call-hook-probe.js'
 import { releaseProfileLock } from './profile-lock.js'
 import {
   WaAuthStalledError,
@@ -1676,6 +1677,50 @@ describe('deadlines', () => {
       Promise.reject('auth timeout')
     )
     await expect(thrown.adapter.initialize()).rejects.toBeInstanceOf(WaOperationError)
+  })
+
+  describe('the call hook', () => {
+    const withPage = (h: Harness, answer: () => Promise<unknown>): jest.Mock => {
+      const evaluate = jest.fn((_expression: string) => answer())
+      Object.assign(h.client, { pupPage: { evaluate, on: jest.fn() } })
+      return evaluate
+    }
+
+    it('asks the page the one fixed question and answers what it says', async () => {
+      const h = harness()
+      const evaluate = withPage(h, () => Promise.resolve(true))
+      ready(h)
+
+      await expect(h.adapter.hasCallHook()).resolves.toBe(true)
+      expect(evaluate).toHaveBeenCalledWith(CALL_HOOK_PROBE)
+
+      withPage(h, () => Promise.resolve(false))
+      await expect(h.adapter.hasCallHook()).resolves.toBe(false)
+    })
+
+    it('fails, rather than reporting a missing hook, when the page cannot tell', async () => {
+      const h = harness()
+      withPage(h, () => Promise.resolve(null))
+      ready(h)
+
+      await expect(h.adapter.hasCallHook()).rejects.toBeInstanceOf(WaOperationError)
+    })
+
+    it('fails when there is no page', async () => {
+      const h = harness()
+      Object.assign(h.client, { pupPage: undefined })
+      ready(h)
+
+      await expect(h.adapter.hasCallHook()).rejects.toBeInstanceOf(WaOperationError)
+    })
+
+    it('is not asked before the session is ready', async () => {
+      const h = harness()
+      const evaluate = withPage(h, () => Promise.resolve(true))
+
+      await expect(h.adapter.hasCallHook()).rejects.toBeInstanceOf(WaDisconnectedError)
+      expect(evaluate).not.toHaveBeenCalled()
+    })
   })
 
   describe('a saved login that never connects', () => {

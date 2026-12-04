@@ -15,7 +15,8 @@ import type { SessionsRepository } from '../database/repositories/sessions.repos
 import {
   type DeliveryJobData,
   type DeliveryQueueService,
-  QueueUnconfirmedError
+  QueueUnconfirmedError,
+  DeliveryQueueFullError
 } from './delivery-queue.service.js'
 import {
   RETRY_FAILED_LIMIT,
@@ -111,7 +112,7 @@ function setup() {
   // The ids being put back in the queue right now
   const requeuing = new Set<string>()
   const queue = {
-    enqueue: jest.fn<Promise<void>, [DeliveryJobData]>(() => Promise.resolve()),
+    enqueue: jest.fn<Promise<unknown>, [DeliveryJobData]>(() => Promise.resolve('queued')),
     requeuing: async <T>(id: string, work: () => Promise<T>): Promise<T> => {
       requeuing.add(id)
       try {
@@ -433,6 +434,30 @@ describe('WebhookDeliveriesService.retryFailed', () => {
 
     expect(await service.retryFailed(WEBHOOK_ID)).toEqual({ retried: 1, more: true })
     expect(queue.enqueue).toHaveBeenCalledTimes(2)
+  })
+
+  it('says the queue has no room, not that Redis is gone, for a delivery over the budget', async () => {
+    const { service, queue, seed } = setup()
+    seed(delivery(1))
+    queue.enqueue.mockRejectedValueOnce(new DeliveryQueueFullError())
+
+    await expect(service.retryFailed(WEBHOOK_ID)).rejects.toMatchObject({
+      code: 'QUEUE_UNAVAILABLE',
+      message: expect.stringContaining('has no room') as string,
+      details: { queued: false }
+    })
+  })
+
+  it('puts a single retry that does not fit back among the dead letters', async () => {
+    const { service, queue, deliveries, seed } = setup()
+    seed(delivery(1))
+    queue.enqueue.mockRejectedValueOnce(new DeliveryQueueFullError())
+
+    await expect(service.retry(WEBHOOK_ID, uuid(1))).rejects.toMatchObject({
+      message: expect.stringContaining('once the queue takes it') as string,
+      details: { queued: false }
+    })
+    expect(deliveries.failUnqueued).toHaveBeenCalledWith(uuid(1), expect.any(String))
   })
 
   it('answers 503 when the queue fails before anything was queued', async () => {

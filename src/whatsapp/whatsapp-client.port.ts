@@ -277,6 +277,9 @@ export interface WhatsAppClientPort {
   resetState(): Promise<void>
   getState(): Promise<string | null>
   getWWebVersion(): Promise<string>
+  // Whether the hook that reports incoming calls is installed in the page. A rejection means it
+  // could not be looked at, never that it is missing.
+  hasCallHook(): Promise<boolean>
   // The short reason code WhatsApp Web wrote in the address of its last logout, when it wrote one (F29)
   lastLogoutReason(): string | undefined
   getClientInfo(): Promise<ClientInfoDto>

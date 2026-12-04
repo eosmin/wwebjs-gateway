@@ -65,7 +65,9 @@ describe('DeliveryQueueService.jobStates (integration)', () => {
       {
         WEBHOOK_MAX_ATTEMPTS: 1,
         WEBHOOK_BACKOFF_MS: 10,
-        SEND_ENQUEUE_TIMEOUT_MS: 5000
+        SEND_ENQUEUE_TIMEOUT_MS: 5000,
+        WEBHOOK_QUEUE_MAX_BYTES_PER_WEBHOOK: 64 * 1024 * 1024,
+        WEBHOOK_QUEUE_MAX_BYTES_TOTAL: 256 * 1024 * 1024
       } as AppConfig,
       { client: redis } as unknown as RedisService
     )
@@ -142,6 +144,42 @@ describe('DeliveryQueueService.jobStates (integration)', () => {
     expect(states.get(exhausted)).toBe('failed')
     // The first job was queued while the queue was paused, then the worker took it as well: it is known
     expect(states.has(waiting)).toBe(true)
+  })
+
+  // The ledger of the budget is memory: after a restart it is Redis that says what is waiting
+  it('counts the bytes of the jobs a previous process left, per webhook', async () => {
+    const webhookId = randomUUID()
+    const file = 'A'.repeat(100_000)
+    const inline = (): DeliveryJobData => {
+      const base = job(newId())
+      return {
+        ...base,
+        webhookId,
+        envelope: { ...base.envelope, data: { id: 'm1', media: { base64: file } } }
+      }
+    }
+    const bounded = (): DeliveryQueueService =>
+      new DeliveryQueueService(
+        {
+          WEBHOOK_MAX_ATTEMPTS: 1,
+          WEBHOOK_BACKOFF_MS: 10,
+          SEND_ENQUEUE_TIMEOUT_MS: 5000,
+          WEBHOOK_QUEUE_MAX_BYTES_PER_WEBHOOK: 150_000,
+          WEBHOOK_QUEUE_MAX_BYTES_TOTAL: 1024 * 1024 * 1024
+        } as AppConfig,
+        { client: get(redis) } as unknown as RedisService
+      )
+    const before = bounded()
+    const after = bounded()
+    try {
+      await expect(before.enqueue(inline())).resolves.toBe('queued')
+
+      await expect(after.enqueue(inline())).resolves.toBe('queued_without_file')
+      await expect(after.enqueue({ ...inline(), webhookId: randomUUID() })).resolves.toBe('queued')
+    } finally {
+      await before.onModuleDestroy()
+      await after.onModuleDestroy()
+    }
   })
 
   it('names the delivery of a job it queued, and keeps a retry apart from the job it follows', async () => {
