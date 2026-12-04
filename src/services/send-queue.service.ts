@@ -48,6 +48,8 @@ export const sendQueueName = (sessionId: string): string => `send-${sessionId}`
 const COMPLETED_KEPT_SECONDS = 3600
 const FAILED_KEPT_SECONDS = 86_400
 const CLOSE_TIMEOUT_MS = 15_000
+// The close of the lane of a deleted session: the graceful wait, the forced close and the queue
+const LANE_RETIRE_TIMEOUT_MS = 25_000
 // A job that makes way for an older one comes back after this long
 const STEP_ASIDE_MS = 1000
 // Putting a job aside is tried this many times, with a growing pause between the tries
@@ -711,14 +713,18 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
 
   // The session was deleted, or one is about to be created with an id that may have had one: the
   // worker stops, whatever the queue still held is discarded, and then the send policy forgets its
-  // budgets and flags (after the lane is closed, so no send can write them again; a new session with
-  // the same id must not inherit them)
+  // budgets and flags (after the lane is closed, so no send can write them again) and the idempotency
+  // keys are deleted. A new session with the same id must not inherit any of it.
   private async drop(sessionId: string): Promise<void> {
     try {
       await this.dropLane(sessionId)
     } finally {
-      // The state goes even when the queue could not be discarded; the failure still reaches the delete
-      await this.policy.forget(sessionId)
+      // The state goes even when the queue could not be discarded; the failure still reaches the caller
+      try {
+        await this.policy.forget(sessionId)
+      } finally {
+        await this.idempotency.deleteBySession(sessionId)
+      }
     }
   }
 
@@ -736,22 +742,15 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     this.lanes.delete(sessionId)
     this.pending.delete(sessionId)
     this.landed.delete(sessionId)
-    // A lane that never opened has nothing to close, but its queue may hold jobs
-    const lane = await pending?.catch(() => undefined)
-    if (lane) {
-      await this.closeLane(lane)
-      // The session is gone for good: nothing reconnects for it again
-      for (const connection of lane.connections) this.redis.release(connection)
-    }
-    await this.discardQueue(sessionId)
+    await this.discard(sessionId, pending)
     this.metrics.metrics.sendQueueDepth.remove({ session: sessionId })
   }
 
-  // Removes every job of the queue of a session that is gone. Bounded, because the caller waits for
-  // it. A discard that Redis did not answer in time is still on its way, and until it has ended no
-  // later call reports the id as discarded: a session created again with it would otherwise lose the
-  // jobs added after that late discard.
-  private async discardQueue(sessionId: string): Promise<void> {
+  // Closes the lane and removes every job of the queue of a session that is gone, each step bounded
+  // because the caller waits for it. What did not end in time is still on its way (a lane that is
+  // still opening, a discard Redis did not answer), and until it has ended no later call reports the
+  // id as discarded: a session created again with it would otherwise lose the jobs added after it.
+  private async discard(sessionId: string, pending: Promise<Lane> | undefined): Promise<void> {
     const earlier = this.discarding.get(sessionId)
     if (earlier) {
       await withTimeout(
@@ -760,16 +759,34 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
         'earlier send queue discard'
       )
     }
-    const queue = new Queue(sendQueueName(sessionId), { connection: this.redis.client })
-    const discard = queue.obliterate({ force: true }).finally(async () => {
-      await closeQueue(queue, this.redis.client, 'send queue close')
-    })
+    const retired = this.retire(pending)
+    const discard = retired.then(() => this.obliterate(sessionId))
     this.discarding.set(sessionId, discard)
     const forget = (): void => {
       if (this.discarding.get(sessionId) === discard) this.discarding.delete(sessionId)
     }
     discard.then(forget, forget)
+    // A close waits out a stuck job before it forces the worker, so it gets the longer bound
+    await withTimeout(retired, LANE_RETIRE_TIMEOUT_MS, 'send lane close')
     await withTimeout(discard, CLOSE_TIMEOUT_MS, 'send queue discard')
+  }
+
+  // A lane that never opened has nothing to close, but its queue may hold jobs
+  private async retire(pending: Promise<Lane> | undefined): Promise<void> {
+    const lane = await pending?.catch(() => undefined)
+    if (!lane) return
+    await this.closeLane(lane)
+    // The session is gone for good: nothing reconnects for it again
+    for (const connection of lane.connections) this.redis.release(connection)
+  }
+
+  private async obliterate(sessionId: string): Promise<void> {
+    const queue = new Queue(sendQueueName(sessionId), { connection: this.redis.client })
+    try {
+      await queue.obliterate({ force: true })
+    } finally {
+      await closeQueue(queue, this.redis.client, 'send queue close')
+    }
   }
 
   // ---- Processing ------------------------------------------------------------------------------

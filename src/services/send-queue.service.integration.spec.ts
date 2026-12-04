@@ -62,6 +62,7 @@ describe('send queue (integration)', () => {
   let idempotency: {
     complete: jest.Mock<Promise<boolean>>
     fail: jest.Mock<Promise<boolean>>
+    deleteBySession: jest.Mock<Promise<number>>
   }
   const open: { service: SendQueueService; redis: RedisService }[] = []
 
@@ -192,7 +193,8 @@ describe('send queue (integration)', () => {
     published = []
     idempotency = {
       complete: jest.fn<Promise<boolean>, []>().mockResolvedValue(true),
-      fail: jest.fn<Promise<boolean>, []>().mockResolvedValue(true)
+      fail: jest.fn<Promise<boolean>, []>().mockResolvedValue(true),
+      deleteBySession: jest.fn<Promise<number>, [string]>().mockResolvedValue(0)
     }
     policy = {
       admit: jest.fn<Promise<PolicyDecision>, []>().mockResolvedValue(ALLOW),
@@ -1038,6 +1040,48 @@ describe('send queue (integration)', () => {
         release.mockRestore()
       }
     })
+
+    // The idempotency keys of the old account must not answer the sends of the new one
+    it('deletes the idempotency keys of the session', async () => {
+      await boot()
+
+      await removed?.(sessionId)
+
+      expect(idempotency.deleteBySession).toHaveBeenCalledWith(sessionId)
+    })
+
+    // A lane that was opening when Redis froze: its wait has no end of its own
+    it('does not hang on a lane that is still opening, and closes it when it opens', async () => {
+      const release = jest.spyOn(RedisService.prototype, 'release')
+      const service = await boot()
+      let open: () => void = () => undefined
+      // After the boot, which opens the lanes of the sessions there are
+      const resume = jest.spyOn(Queue.prototype, 'resume').mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            open = resolve
+          })
+      )
+      try {
+        const late = `late-${sessionId}`
+        const sent = service
+          .submit({ ...text('never answered'), sessionId: late })
+          .catch((error: unknown) => error)
+        await until(() => resume.mock.calls.length > 0)
+
+        await expect(removed?.(late)).rejects.toThrow(/timed out/)
+
+        open()
+        // The send gave up with its own bound and queued nothing
+        await expect(sent).resolves.toMatchObject({ code: 'QUEUE_UNAVAILABLE' })
+        await until(() => release.mock.calls.length > 0)
+        await expect(removed?.(late)).resolves.toBeUndefined()
+      } finally {
+        open()
+        resume.mockRestore()
+        release.mockRestore()
+      }
+    }, 60_000)
 
     // A discard that Redis did not answer is still on its way: a second one, or a new session with
     // the id, has to wait for it, or it would take jobs added after it

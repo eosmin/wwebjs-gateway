@@ -3,9 +3,10 @@ import { randomUUID } from 'node:crypto'
 import { parseEnv } from '../../src/config/env.schema.js'
 import { MetricsService } from '../../src/infra/metrics/metrics.service.js'
 import { RedisService } from '../../src/infra/redis/redis.service.js'
-import { EventReplayService, streamKey } from '../../src/realtime/event-replay.service.js'
+import { EventReplayService } from '../../src/realtime/event-replay.service.js'
 import type { EventEnvelope } from '../../src/types/events.js'
 import { EventBusService } from '../../src/whatsapp/event-bus.service.js'
+import { streamKey } from '../../src/whatsapp/event-pipeline.keys.js'
 import { REAL_ENV, TEST_ENV } from '../helpers/env.js'
 
 const redisUrl = REAL_ENV.REDIS_URL

@@ -26,6 +26,7 @@ import { RedisService } from '../infra/redis/redis.service.js'
 import { SESSION_STATUSES, type SessionStatus } from '../types/dto.js'
 
 import { ACCOUNT_SETTING_CALLS } from './account-settings.js'
+import { streamKey } from './event-pipeline.keys.js'
 import { EventPipelineService } from './event-pipeline.service.js'
 import { logoutReasonLabel } from './logout-diagnostics.js'
 import {
@@ -56,6 +57,8 @@ const RETRY_MAX_DELAY_MS = 300_000
 const RETRY_AFTER_SECONDS = 5
 // A probe lives for seconds; a profile this old was left by a gateway that died while one ran
 const PROBE_PROFILE_MAX_AGE_MS = 3_600_000
+// How often a running gateway removes the quarantined logins whose time is over
+const QUARANTINE_PURGE_INTERVAL_MS = 6 * 3_600_000
 // Destroying a browser that hangs must not hold the session (or the shutdown) for ever
 const CALL_TIMEOUT_MS = 15_000
 const REDIS_TIMEOUT_MS = 5000
@@ -156,6 +159,14 @@ const BROWSER_RECOVERY_CODES: ReadonlySet<string> = new Set([
 
 const errorKind = (error: unknown): string => (error instanceof Error ? error.name : typeof error)
 
+// The patch without the fields that `written` has already put in the row
+const overwrite = (patch: SessionPatch, written: SessionPatch): SessionPatch =>
+  Object.fromEntries(Object.entries(patch).filter(([key]) => !(key in written)))
+
+// What `written` says about the fields the patch also has
+const overlap = (patch: SessionPatch, written: SessionPatch): SessionPatch =>
+  Object.fromEntries(Object.entries(written).filter(([key]) => key in patch))
+
 const parseSettings = (settings: unknown): SessionSettings => {
   const parsed = SessionSettings.safeParse(settings)
   return parsed.success ? parsed.data : {}
@@ -177,11 +188,14 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
   // The fields of a session row that a failed write left out, until a later write carries them
   private readonly unsaved = new Map<string, SessionPatch>()
   private readonly retryTimers = new Map<string, NodeJS.Timeout>()
+  // The write of a row that is on its way, and what somebody else wrote over its fields meanwhile
+  private readonly flights = new Map<string, { fields: SessionPatch; newer: SessionPatch }>()
   private shuttingDown = false
   // Ends each probe browser that waits for a QR code (as "no"), so a shutdown does not wait for them;
   // several sessions can probe at the same time
   private readonly probeAborters = new Set<() => void>()
   private restoreTimer: NodeJS.Timeout | undefined
+  private purgeTimer: NodeJS.Timeout | undefined
   private wakeRestore: (() => void) | undefined
   // The read of every session row into `statuses`, shared by the boot and `whenLoaded`; cleared on a
   // failure so the next caller reads again
@@ -200,6 +214,10 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
 
   // Does not block the application: the sessions start one after another in the background
   onApplicationBootstrap(): void {
+    this.purgeTimer = setInterval(() => {
+      void this.purgeQuarantine()
+    }, QUARANTINE_PURGE_INTERVAL_MS)
+    this.purgeTimer.unref()
     void this.restore().catch((error: unknown) => {
       this.logger.error(`Restoring the sessions failed (${errorKind(error)})`)
     })
@@ -210,6 +228,7 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
     this.shuttingDown = true
     for (const abort of [...this.probeAborters]) abort()
     clearTimeout(this.restoreTimer)
+    clearInterval(this.purgeTimer)
     this.wakeRestore?.()
     for (const timer of this.retryTimers.values()) clearTimeout(timer)
     this.retryTimers.clear()
@@ -270,9 +289,11 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
   stop(id: string): Promise<Session> {
     return this.exclusive(id, async () => {
       await this.requireRow(id)
-      const session = await this.halt(id, 'stopped', { autoStart: false })
+      await this.end(id, 'stopped', { autoStart: false })
+      // Before the read of the row: a database that cannot even be read must not hide that the stop
+      // is not saved
       this.assertSaved(id)
-      return session
+      return this.requireRow(id)
     })
   }
 
@@ -338,7 +359,7 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
     if (!isSessionId(id)) return undefined
     try {
       return await quarantineSavedLogin(this.config.WWEBJS_DATA_PATH, id, new Date(), {
-        removed: true
+        origin: 'removed'
       })
     } catch (error: unknown) {
       this.logger.error(`[${id}] Moving the saved login to quarantine failed (${errorKind(error)})`)
@@ -395,12 +416,13 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
     return () => this.discardListeners.delete(listener)
   }
 
-  // Somebody else wrote these fields of the row: what a failed write had for them is older
+  // Somebody else wrote these fields of the row: what a failed write had for them is older. A write
+  // that is on its way holds a copy, so the new values are noted for when it ends.
   superseded(id: string, fields: SessionPatch): void {
     const behind = this.unsaved.get(id)
-    if (!behind) return
-    const rest = Object.fromEntries(Object.entries(behind).filter(([key]) => !(key in fields)))
-    this.unsaved.set(id, rest)
+    if (behind) this.unsaved.set(id, overwrite(behind, fields))
+    const flight = this.flights.get(id)
+    if (flight) Object.assign(flight.newer, overlap(flight.fields, fields))
   }
 
   resetState(id: string): Promise<void> {
@@ -723,10 +745,15 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
   // Ends the run and moves the saved login aside, so the next start asks for a QR code. Also what a
   // LOGOUT from WhatsApp does: the library deletes its folder then, and whatever it leaves is kept
   // for the quarantine time like every other login the gateway gives up.
-  private async forgetAccount(id: string): Promise<void> {
+  private async forgetAccount(id: string, origin?: 'logged-out'): Promise<void> {
     await this.end(id, 'created', FORGOTTEN_ACCOUNT)
     try {
-      await quarantineSavedLogin(this.config.WWEBJS_DATA_PATH, id)
+      await quarantineSavedLogin(
+        this.config.WWEBJS_DATA_PATH,
+        id,
+        new Date(),
+        origin === undefined ? {} : { origin }
+      )
     } catch (error: unknown) {
       this.logger.warn(`[${id}] Moving the saved login to quarantine failed (${errorKind(error)})`)
       // The login is still where it was: the person is told, the next start would reuse it
@@ -924,7 +951,7 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
             reason: logoutReasonLabel(runtime.client?.lastLogoutReason())
           })
           // The login on disk is dead too: a browser started on it never reaches the QR code
-          await this.forgetAccount(id)
+          await this.forgetAccount(id, 'logged-out')
         } else {
           await this.reconnect(id, runtime, `disconnected (${event.data.reason})`)
         }
@@ -1070,20 +1097,30 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
   // fields are kept and written again later.
   private async save(id: string, patch: SessionPatch, attempt = 1): Promise<boolean> {
     const fields = { ...this.unsaved.get(id), ...patch }
+    const flight = { fields, newer: {} as SessionPatch }
+    this.flights.set(id, flight)
     try {
       await withTimeout(this.sessions.update(id, fields), DB_TIMEOUT_MS, 'session update')
     } catch (error: unknown) {
       this.logger.error(
         `[${id}] Saving the status ${fields.status ?? 'of the session'} failed (${errorKind(error)}); it is retried`
       )
-      this.unsaved.set(id, fields)
-      this.retryLater(`save:${id}`, id, attempt, async () => {
-        if (this.unsaved.has(id)) await this.save(id, {}, attempt + 1)
-      })
+      this.keepUnsaved(id, { ...fields, ...flight.newer }, attempt)
       return false
+    } finally {
+      this.flights.delete(id)
     }
-    this.saved(id)
+    // This write may have landed after the newer one: those fields are written once more
+    if (Object.keys(flight.newer).length > 0) this.keepUnsaved(id, flight.newer, 1)
+    else this.saved(id)
     return true
+  }
+
+  private keepUnsaved(id: string, fields: SessionPatch, attempt: number): void {
+    this.unsaved.set(id, fields)
+    this.retryLater(`save:${id}`, id, attempt, async () => {
+      if (this.unsaved.has(id)) await this.save(id, {}, attempt + 1)
+    })
   }
 
   private saved(id: string): void {
@@ -1293,10 +1330,11 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
     })
   }
 
-  // `seq:<id>` and `dedupe:<id>:*`
+  // `seq:<id>`, `events:<id>` and `dedupe:<id>:*`
   private async deleteRedisKeys(id: string): Promise<void> {
     const client = this.redis.client
-    const keys = [`seq:${id}`]
+    // `events:<id>` is the replay stream: it holds whole events, message bodies included
+    const keys = [`seq:${id}`, streamKey(id)]
     let cursor = '0'
     do {
       const [next, found] = await withTimeout(

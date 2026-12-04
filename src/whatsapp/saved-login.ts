@@ -11,9 +11,10 @@ const SESSION_ID = /^[-_\w]{1,64}$/
 export const QUARANTINE_DIR = '.quarantine'
 export const DAY_MS = 86_400_000
 // `session-<id>-<ms since epoch>`; the id may contain hyphens and digits, the stamp is the last part.
-// The login of a session that was deleted is `removed-session-<id>-<ms>`: it is kept and purged the same
-// way, but it is not an automatic quarantine of a session that may exist again under that id.
-const QUARANTINED = /^(removed-)?session-([-_\w]{1,64})-(\d{10,})$/
+// The login of a session that was deleted is `removed-session-<id>-<ms>`, and the one left by a LOGOUT
+// of WhatsApp is `logged-out-session-<id>-<ms>`: they are kept and purged the same way, but they do not
+// count as one of the quarantines the cap of the stalled logins looks for.
+const QUARANTINED = /^(removed-|logged-out-)?session-([-_\w]{1,64})-(\d{10,})$/
 // The profile folder of a stale-login probe: exactly the id the session manager gives one
 const PROBE_PROFILE = /^session-(probe-[0-9a-f]{12})$/
 
@@ -57,7 +58,7 @@ export async function quarantineSavedLogin(
   dataPath: string,
   id: string,
   now: Date = new Date(),
-  options: { removed?: boolean } = {}
+  options: { origin?: 'removed' | 'logged-out' } = {}
 ): Promise<string | undefined> {
   const source = profileDirOf(dataPath, id)
   if (!(await isDirectory(source))) return undefined
@@ -67,7 +68,8 @@ export async function quarantineSavedLogin(
   if (!(await isRealDirectory(root))) throw new Error('quarantine folder is not a folder')
   // An existing folder keeps its mode in `mkdir`, and the umask can narrow a new one: say it
   await chmod(root, 0o700)
-  const target = join(root, `${options.removed ? 'removed-' : ''}session-${id}-${now.getTime()}`)
+  const prefix = options.origin === undefined ? '' : `${options.origin}-`
+  const target = join(root, `${prefix}session-${id}-${now.getTime()}`)
   // Never over an earlier quarantine of the same millisecond
   if (await isDirectory(target)) throw new Error('quarantine target exists')
   await rename(source, target)
@@ -78,7 +80,8 @@ interface Quarantined {
   id: string
   at: number
   path: string
-  removed: boolean
+  // Not counted by the cap of one quarantine per day
+  uncounted: boolean
 }
 
 async function quarantined(dataPath: string): Promise<Quarantined[]> {
@@ -98,7 +101,7 @@ async function quarantined(dataPath: string): Promise<Quarantined[]> {
         id: match[2],
         at: Number(match[3]),
         path: join(root, name),
-        removed: match[1] !== undefined
+        uncounted: match[1] !== undefined
       })
     }
   }
@@ -115,7 +118,7 @@ export async function wasQuarantinedWithin(
 ): Promise<boolean> {
   profileDirOf(dataPath, id)
   return (await quarantined(dataPath)).some(
-    entry => !entry.removed && entry.id === id && now.getTime() - entry.at < windowMs
+    entry => !entry.uncounted && entry.id === id && now.getTime() - entry.at < windowMs
   )
 }
 
@@ -153,14 +156,21 @@ export async function sweepProbeProfiles(
     return 0
   }
   let removed = 0
+  let failure: { error: unknown } | undefined
   for (const name of names) {
     const id = PROBE_PROFILE.exec(name)?.[1]
     const path = join(root, name)
     if (id === undefined || claimed.has(id) || !(await isRealDirectory(path))) continue
-    if (now.getTime() - (await stat(path)).mtimeMs < maxAgeMs) continue
-    await rm(path, { recursive: true, force: true })
-    removed++
+    // One folder that cannot be looked at or removed must not keep the others for good
+    try {
+      if (now.getTime() - (await stat(path)).mtimeMs < maxAgeMs) continue
+      await rm(path, { recursive: true, force: true })
+      removed++
+    } catch (error: unknown) {
+      failure ??= { error }
+    }
   }
+  if (failure !== undefined) throw failure.error
   return removed
 }
 

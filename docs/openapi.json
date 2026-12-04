@@ -1205,7 +1205,7 @@
           "Sessions"
         ],
         "summary": "Delete a session",
-        "description": "Logs the account out when it is running, then deletes the session with its API keys, webhooks, inbound hooks and stored messages. That cannot be undone. A saved login that the logout did not remove is not left where a session created again with the same id would find it: it is moved to the quarantine folder, and deleted for good after SESSION_AUTH_QUARANTINE_TTL_DAYS. If it cannot be moved the session is not deleted (INTERNAL). Once the session is deleted the call succeeds even when Redis does not answer: its queued messages and counters are discarded as soon as it does.",
+        "description": "Logs the account out when it is running, then deletes the session with its API keys, webhooks, inbound hooks and stored messages. That cannot be undone. A saved login that the logout did not remove is not left where a session created again with the same id would find it: it is moved to the quarantine folder, and deleted for good after SESSION_AUTH_QUARANTINE_TTL_DAYS. If it cannot be moved the session is not deleted (INTERNAL). Once the session is deleted the call succeeds even when Redis does not answer: its queued messages and counters are discarded as soon as it does; a gateway that restarts before that keeps them until a session with the id is created.",
         "x-scope": "manage",
         "x-wwebjs": [
           "Client.logout",

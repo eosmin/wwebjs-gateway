@@ -31,6 +31,7 @@ import type { RedisService } from '../infra/redis/redis.service.js'
 import type { SessionStatus } from '../types/dto.js'
 
 import type { EventPipelineService } from './event-pipeline.service.js'
+import { wasQuarantinedWithin } from './saved-login.js'
 import { SessionManager, type RunRef } from './session-manager.service.js'
 import { WaAuthStalledError, WaOperationError, WaProfileLockedError } from './wa-errors.js'
 
@@ -518,6 +519,20 @@ describe('SessionManager status machine', () => {
       )
     ).toBe('secret-token')
     expect(built.manager.status(ID)).toBe('created')
+  })
+
+  // The cap of one automatic quarantine per day is for stalled logins: an unlink does not use it up
+  it('does not count the quarantine of a LOGOUT as an automatic one', async () => {
+    const built = build()
+    built.sessions.seed({ id: ID, linkedAt: NOW, phoneNumber: PHONE })
+    seedLogin(ID, 'secret-token')
+    const client = await startSession(built)
+    await makeReady(built, client)
+
+    client.emit({ event: 'disconnected', data: { reason: 'LOGOUT' } })
+    await until(() => quarantined().length === 1)
+
+    await expect(wasQuarantinedWithin(dataPath, ID, 86_400_000, new Date())).resolves.toBe(false)
   })
 
   it('keeps the login of a LOGOUT that cannot be moved, and says so', async () => {
@@ -1197,7 +1212,11 @@ describe('SessionManager commands', () => {
     expect(built.sessions.rows.has(ID)).toBe(false)
     expect(() => built.manager.status(ID)).toThrow(NotFoundError)
     expect(built.redis.scan).toHaveBeenCalledWith('0', 'MATCH', `dedupe:${ID}:*`, 'COUNT', 200)
-    expect(built.redis.del).toHaveBeenCalledWith(`seq:${ID}`, `dedupe:${ID}:message:a`)
+    expect(built.redis.del).toHaveBeenCalledWith(
+      `seq:${ID}`,
+      `events:${ID}`,
+      `dedupe:${ID}:message:a`
+    )
   })
 
   it('removes a session whose logout fails', async () => {
@@ -1230,6 +1249,7 @@ describe('SessionManager commands', () => {
     expect(built.redis.scan).toHaveBeenCalledTimes(2)
     expect(built.redis.del).toHaveBeenCalledWith(
       `seq:${ID}`,
+      `events:${ID}`,
       'dedupe:support-line:a',
       'dedupe:support-line:b'
     )
@@ -2955,7 +2975,11 @@ describe('SessionManager and what a deleted session leaves in Redis', () => {
     await built.manager.create(ID)
 
     expect(order).toEqual([`discard:${ID}`, 'row'])
-    expect(built.redis.del).toHaveBeenCalledWith(`seq:${ID}`, `dedupe:${ID}:message:a`)
+    expect(built.redis.del).toHaveBeenCalledWith(
+      `seq:${ID}`,
+      `events:${ID}`,
+      `dedupe:${ID}:message:a`
+    )
   })
 
   it('does not create the session while the leftovers cannot be discarded', async () => {
@@ -3113,6 +3137,52 @@ describe('SessionManager and a status that could not be saved', () => {
     expect(built.sessions.rows.get(ID)).toMatchObject({ status: 'stopped', autoStart: true })
   })
 
+  // The retry holds a copy of the old fields while the database is slow
+  it.each([
+    ['fails', false],
+    ['gets through', true]
+  ])(
+    'keeps what somebody else wrote while a retry that %s was on its way',
+    async (_name, works) => {
+      const { built } = await linked()
+      const repair = breakDatabase(built)
+      await expect(built.manager.stop(ID)).rejects.toThrow()
+      repair()
+      const real = built.sessions.update.getMockImplementation()
+      if (!real) throw new Error('update has no implementation')
+      let finish: () => void = () => undefined
+      built.sessions.update.mockImplementationOnce(
+        (id, patch) =>
+          new Promise((resolve, reject) => {
+            finish = () => {
+              if (works) real(id, patch).then(resolve, reject)
+              else reject(new Error('db down'))
+            }
+          })
+      )
+      await jest.advanceTimersByTimeAsync(5000)
+
+      await real(ID, { autoStart: true })
+      built.manager.superseded(ID, { autoStart: true })
+      finish()
+      await jest.advanceTimersByTimeAsync(600_000)
+
+      expect(built.sessions.rows.get(ID)).toMatchObject({ status: 'stopped', autoStart: true })
+    }
+  )
+
+  it('answers that the row is behind when the database does not even read after a stop', async () => {
+    const { built } = await linked()
+    breakDatabase(built)
+    const read = built.sessions.findById.getMockImplementation()
+    if (!read) throw new Error('findById has no implementation')
+    built.sessions.findById
+      .mockImplementationOnce(read)
+      .mockImplementation(() => Promise.reject(new Error('db down')))
+
+    await expect(built.manager.stop(ID)).rejects.toMatchObject({ code: 'DATABASE_UNAVAILABLE' })
+  })
+
   it('writes what is pending at the shutdown', async () => {
     const { built } = await linked()
     const repair = breakDatabase(built)
@@ -3135,6 +3205,21 @@ describe('SessionManager and a status that could not be saved', () => {
     await jest.advanceTimersByTimeAsync(600_000)
 
     expect(built.sessions.update.mock.calls).toHaveLength(writes)
+  })
+})
+
+describe('SessionManager and a quarantine that expires while the gateway runs', () => {
+  it('removes it without waiting for a restart', async () => {
+    const built = build()
+    built.manager.onApplicationBootstrap()
+    await flush()
+    const old = join(dataPath, '.quarantine', `removed-session-${ID}-1000000000`)
+    mkdirSync(old, { recursive: true })
+
+    await jest.advanceTimersByTimeAsync(6 * 3_600_000)
+
+    await until(() => !existsSync(old))
+    await built.manager.beforeApplicationShutdown()
   })
 })
 

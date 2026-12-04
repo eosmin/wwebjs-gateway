@@ -14,6 +14,9 @@ row still said that the session starts at boot.
 
 ## Decision
 
+- Everything the gateway keeps for a session is discarded: the send queue, the policy state, `seq`, the dedupe keys, the
+  replay stream `events:<id>` (whole events, message bodies included) and the idempotency keys, which have no relation to
+  the row and would answer a send of the new account with the stored result of the old one.
 - Once the row is deleted, `DELETE` succeeds. What could not be discarded is retried (5 s, doubling to 5 minutes) until it
   works or the id is used again.
 - Creating a session first discards everything Redis may hold for its id, and refuses with `503 QUEUE_UNAVAILABLE` while it
@@ -21,8 +24,11 @@ row still said that the session starts at boot.
 - A write of a session row that failed is kept in memory, merged into the next write of that row, retried with the same
   backoff and tried once more at shutdown. `stop` and `logout` answer `503 DATABASE_UNAVAILABLE` while the row is behind,
   although the browser is closed (and the account unlinked).
-- A `LOGOUT` reported by WhatsApp moves the saved login to quarantine like every other login the gateway gives up. Only a
-  logout of a `ready` session that was asked through the API deletes it.
+- On a `LOGOUT` reported by WhatsApp the gateway moves what is left of the saved login to quarantine instead of deleting
+  it. The library removes that folder itself right after it reports the event, so what is kept may be empty or partial:
+  recovering a login after a `LOGOUT` is not promised. The folder is named `logged-out-session-<id>-<ms>` and does not
+  count for the one automatic quarantine per day. Only a logout of a `ready` session asked through the API deletes.
+- A running gateway also removes the expired quarantines every 6 hours, not only at boot.
 - Ids that start with `probe-` cannot be created: they name the throwaway profiles of the stale-login probe, and those
   left behind are removed at boot when no session has the id and the folder is older than an hour.
 - A send worker closed because its session was deleted has the Redis connection it duplicated ended and forgotten.

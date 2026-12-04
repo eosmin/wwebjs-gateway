@@ -224,7 +224,7 @@ describe('the login of a deleted session', () => {
   it('goes to a folder that says it was removed, and does not count as an automatic quarantine', async () => {
     seedLogin('line-1', 'secret-token')
 
-    const target = await quarantineSavedLogin(dataPath, 'line-1', NOW, { removed: true })
+    const target = await quarantineSavedLogin(dataPath, 'line-1', NOW, { origin: 'removed' })
 
     expect(target).toBe(join(dataPath, '.quarantine', `removed-session-line-1-${NOW.getTime()}`))
     expect(readFileSync(join(target ?? '', 'Default', 'Cookies'), 'utf8')).toBe('secret-token')
@@ -251,7 +251,7 @@ describe('the login of a deleted session', () => {
 describe('restoreSavedLogin', () => {
   it('puts a moved login back where LocalAuth looks for it', async () => {
     seedLogin('line-1', 'secret-token')
-    const target = await quarantineSavedLogin(dataPath, 'line-1', NOW, { removed: true })
+    const target = await quarantineSavedLogin(dataPath, 'line-1', NOW, { origin: 'removed' })
 
     await expect(restoreSavedLogin(dataPath, 'line-1', target ?? '')).resolves.toBe(true)
 
@@ -346,6 +346,20 @@ describe('sweepProbeProfiles', () => {
     await expect(sweep()).resolves.toBe(0)
 
     expect(existsSync(join(target, 'Default'))).toBe(true)
+  })
+
+  it('removes the others when one of them cannot be removed, then says so', async () => {
+    const stuck = seedFolder('session-probe-000000000000', 2 * HOUR_MS)
+    writeFileSync(join(stuck, 'Default', 'Cookies'), 'x')
+    chmodSync(join(stuck, 'Default'), 0o500)
+    const other = seedFolder('session-probe-ffffffffffff', 2 * HOUR_MS)
+    try {
+      await expect(sweep()).rejects.toThrow()
+
+      expect(existsSync(other)).toBe(false)
+    } finally {
+      chmodSync(join(stuck, 'Default'), 0o700)
+    }
   })
 
   it('finds nothing in a data folder that is not there', async () => {
