@@ -164,6 +164,7 @@ internal link is broken or when a guide is missing from this list.
 - [ADR 0022](docs/adr/0022-watchdog-debounces-blocking-states.md): the watchdog needs two reads before it fails a session.
 - [ADR 0023](docs/adr/0023-hold-events-whose-webhooks-cannot-be-read.md): an event whose webhooks cannot be read is held in Redis.
 - [ADR 0024](docs/adr/0024-hold-incoming-messages-the-policy-cannot-see.md): an incoming message the send policy cannot see is held in Redis
+- [ADR 0025](docs/adr/0025-bound-the-send-queue-in-bytes.md): the send queue is bounded in bytes and a job that ended keeps no file.
 
 ## Repository settings
 

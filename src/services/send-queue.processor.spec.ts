@@ -438,6 +438,50 @@ describe('SendJobProcessor', () => {
     })
   })
 
+  describe('a Redis with no memory left for the dispatch mark', () => {
+    const noMemory = (): Error =>
+      Object.assign(new Error("OOM command not allowed when used memory > 'maxmemory'."), {
+        name: 'ReplyError'
+      })
+
+    it('waits and marks again instead of failing a send that was accepted', async () => {
+      hooks.markDispatched.mockRejectedValueOnce(noMemory())
+
+      const result = await run(
+        build({ SEND_NOT_READY_RETRY_MS: 5 }),
+        job({ humanize: { typing: 1, markSeenFirst: true } })
+      )
+
+      expect(result.outcome.ok).toBe(true)
+      expect(hooks.markDispatched).toHaveBeenCalledTimes(2)
+      expect(client.callsOf('sendMessage')).toHaveLength(1)
+      // Only the mark is repeated: the budgets are spent once and the recipient sees one typing
+      expect(admit).toHaveBeenCalledTimes(1)
+      expect(client.callsOf('sendSeen')).toHaveLength(1)
+    })
+
+    it('waits too when it refuses to take the mark back after a failure before the dispatch', async () => {
+      client.failNext('sendMessage', new WaDisconnectedError('sendMessage', false))
+      hooks.clearDispatched.mockRejectedValueOnce(noMemory())
+
+      const result = await run(build({ SEND_NOT_READY_RETRY_MS: 5 }))
+
+      expect(result.outcome.ok).toBe(true)
+      expect(hooks.clearDispatched).toHaveBeenCalledTimes(2)
+      expect(client.callsOf('sendMessage')).toHaveLength(2)
+    })
+
+    it('gives up after SEND_MAX_WAIT_MS, saying that nothing was sent', async () => {
+      hooks.markDispatched.mockRejectedValue(noMemory())
+
+      const result = await run(build({ SEND_NOT_READY_RETRY_MS: 5, SEND_MAX_WAIT_MS: 20 }))
+
+      expect(result.outcome).toMatchObject({ ok: false, error: { code: 'QUEUE_UNAVAILABLE' } })
+      expect(result.hardFailure).toBe(false)
+      expect(client.callsOf('sendMessage')).toHaveLength(0)
+    })
+  })
+
   describe('a failure before the dispatch mark', () => {
     it('retries a typing failure even when it says it was dispatched, because no message was', async () => {
       client.failNext('sendChatState', new WaTimeoutError('sendChatState', true))

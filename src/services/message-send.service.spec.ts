@@ -23,6 +23,7 @@ function build(
     original?: ReturnType<typeof buildMessageDto> | null
     replay?: { jobId: string; replayed: boolean }
     queueDown?: boolean
+    queueFull?: boolean
   } = {}
 ) {
   const send = jest.fn(
@@ -36,6 +37,11 @@ function build(
     if (options.queueDown)
       throw new ServiceBusyError('QUEUE_UNAVAILABLE', 1, true, 'queue down', { queued: false })
   })
+  const ensureRoom = jest.fn((_session: string) =>
+    options.queueFull
+      ? Promise.reject(new ServiceBusyError('SEND_QUEUE_FULL', 1, true, 'queue full'))
+      : Promise.resolve()
+  )
   const resolve = jest.fn((_session: string, to: string) =>
     Promise.resolve(to.includes('@') ? to : CHAT)
   )
@@ -61,7 +67,12 @@ function build(
     { resolve } as unknown as RecipientResolverService,
     media as unknown as MediaResolverService,
     { check } as unknown as SendPolicyService,
-    { send, peek, assertQueueAvailable: assertAvailable } as unknown as IdempotentSendService,
+    {
+      send,
+      peek,
+      ensureRoom,
+      assertQueueAvailable: assertAvailable
+    } as unknown as IdempotentSendService,
     { resolve: humanize } as unknown as HumanizeDefaultsService
   )
   const jobOf = (): NewSendJob => {
@@ -69,13 +80,67 @@ function build(
     if (!first) throw new Error('nothing was sent')
     return first[0]
   }
-  return { service, send, peek, check, media, resolve, humanize, jobOf, assertAvailable }
+  return {
+    service,
+    send,
+    peek,
+    check,
+    media,
+    resolve,
+    humanize,
+    jobOf,
+    assertAvailable,
+    ensureRoom
+  }
 }
 
 const parse = (body: unknown): SendMessageBody => SendMessageBody.parse(body)
 const request = { sessionId: 's', wait: true }
 
 describe('MessageSendService', () => {
+  describe('a queue with no room', () => {
+    const image = { to: CHAT, type: 'media', source: { url: 'https://example.com/a.png' } }
+
+    it.each([
+      ['a send', (s: MessageSendService) => s.send(request, parse(image))],
+      [
+        'a channel post',
+        (s: MessageSendService) =>
+          s.postToChannel(request, '1@newsletter', {
+            type: 'media',
+            source: { url: 'https://example.com/a.png' }
+          } as never)
+      ]
+    ])('refuses %s with media before downloading anything', async (_name, act) => {
+      const { service, media, send } = build({ queueFull: true })
+
+      await expect(act(service)).rejects.toMatchObject({ code: 'SEND_QUEUE_FULL' })
+
+      expect(media.resolve).not.toHaveBeenCalled()
+      expect(send).not.toHaveBeenCalled()
+    })
+
+    it('does not ask for a send that downloads nothing: the queue itself decides', async () => {
+      const { service, ensureRoom } = build()
+
+      await service.send(request, parse({ to: CHAT, type: 'text', body: 'x' }))
+
+      expect(ensureRoom).not.toHaveBeenCalled()
+    })
+
+    it('answers the replay of a key that ended even when the queue is full', async () => {
+      const { service, ensureRoom } = build({
+        queueFull: true,
+        replay: { jobId: 'idem-1', replayed: true }
+      })
+
+      await expect(
+        service.send({ ...request, idempotencyKey: 'k' }, parse(image))
+      ).resolves.toMatchObject({ replayed: true })
+      expect(ensureRoom).not.toHaveBeenCalled()
+    })
+  })
+
   // The HTTP backstop answers 504 after 185 s here, and the handler goes on: whatever it queues after
   // that is a send the caller believes failed
   describe('a request that took too long to prepare', () => {

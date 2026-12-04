@@ -510,7 +510,7 @@ describe('send queue (integration)', () => {
 
       const redis = new RedisService(config())
       const queue = new Queue<SendJobData>(sendQueueName(sessionId), { connection: redis.client })
-      const job = await queue.getJob(jobId)
+      const job = (await queue.getJob(jobId)) as Job<SendJobData> | undefined
       expect(job?.data.waitedMs).toBeGreaterThanOrEqual(200)
       expect(await job?.getState()).toBe('delayed')
       await queue.close()
@@ -621,7 +621,7 @@ describe('send queue (integration)', () => {
 
       const redis = new RedisService(config())
       const queue = new Queue<SendJobData>(sendQueueName(sessionId), { connection: redis.client })
-      const job = await queue.getJob(jobId)
+      const job = (await queue.getJob(jobId)) as Job<SendJobData> | undefined
       await queue.close()
       await redis.onApplicationShutdown()
 
@@ -840,11 +840,18 @@ describe('send queue (integration)', () => {
       const service = await boot()
       const client = open.find(item => item.service === service)?.redis.client
       if (!client) throw new Error('no connection')
-      const pipeline = jest.spyOn(client, 'pipeline')
+      // The order check reads the stamp and the name of other jobs with HMGET, in a pipeline
+      const pipelineOf = client.pipeline.bind(client)
+      const reads: jest.SpyInstance[] = []
+      jest.spyOn(client, 'pipeline').mockImplementation(() => {
+        const pipeline = pipelineOf()
+        reads.push(jest.spyOn(pipeline, 'hmget'))
+        return pipeline
+      })
       const result = await service.submit(text('solo'), { waitMs: 5000 })
 
       expect(result.outcome).toMatchObject({ ok: true })
-      expect(pipeline).not.toHaveBeenCalled()
+      expect(reads.reduce((calls, read) => calls + read.mock.calls.length, 0)).toBe(0)
     })
 
     it('reads one field of the other jobs and not their data when there is a backlog', async () => {
@@ -1064,6 +1071,286 @@ describe('send queue (integration)', () => {
       await expect(service.status(sessionId, jobId)).resolves.toMatchObject({ status: 'active' })
       release?.()
       await until(() => !service.isSending(sessionId))
+    })
+  })
+
+  // Redis keeps the whole job, base64 media included, so the number of jobs alone does not bound it
+  describe('the byte budget', () => {
+    const SIZE = 900_000
+    // Two media jobs of this size fit in the budget of a session, a third does not
+    const BUDGET = {
+      MAX_MEDIA_BYTES: '3000',
+      SEND_QUEUE_MAX_BYTES_PER_SESSION: '2000000',
+      SEND_QUEUE_MAX_BYTES_TOTAL: '3000000'
+    }
+    const image = (extra: Partial<NewSendJob> = {}): NewSendJob => ({
+      sessionId,
+      chatId: CHAT,
+      content: { type: 'media', media: { mimetype: 'image/png', data: 'A'.repeat(SIZE) } },
+      ...extra
+    })
+    const storedBytes = (id: string, jobId: string): Promise<number> =>
+      withQueue(id, async queue => {
+        const job = (await queue.getJob(jobId)) as Job<SendJobData> | undefined
+        return JSON.stringify(job?.data ?? null).length
+      })
+
+    afterEach(() => {
+      jest.restoreAllMocks()
+    })
+
+    it('refuses the send that would take the queue of the session over its bytes', async () => {
+      const service = await boot(BUDGET)
+      ready = false
+      await service.submit(image())
+      await service.submit(image())
+
+      const refused = await service.submit(image()).catch((error: unknown) => error)
+
+      expect(refused).toMatchObject({
+        code: 'SEND_QUEUE_FULL',
+        status: 429,
+        nothingQueued: true,
+        details: { scope: 'session', measure: 'bytes', limit: 2_000_000 }
+      })
+      // A text still fits in what is left
+      await expect(service.submit(text('small'))).resolves.toMatchObject({})
+    })
+
+    it('lets only what fits through when many sends arrive at once', async () => {
+      const service = await boot(BUDGET)
+      ready = false
+
+      const results = await Promise.allSettled([1, 2, 3, 4, 5].map(() => service.submit(image())))
+
+      expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(2)
+    })
+
+    it('counts the bytes of every session against SEND_QUEUE_MAX_BYTES_TOTAL', async () => {
+      const other = `${sessionId}-other`
+      const service = await boot(BUDGET)
+      ready = false
+      try {
+        await service.submit(image())
+        await service.submit(image())
+        await service.submit(image({ sessionId: other }))
+
+        await expect(service.submit(image({ sessionId: other }))).rejects.toMatchObject({
+          code: 'SEND_QUEUE_FULL',
+          details: { scope: 'global', measure: 'bytes', limit: 3_000_000 }
+        })
+
+        // Jobs that leave Redis by another road (expired, removed by hand) free their room at once
+        await withQueue(sessionId, queue => queue.drain(true))
+        await expect(service.submit(image({ sessionId: other }))).resolves.toMatchObject({})
+      } finally {
+        await shutdown(service)
+        await withQueue(other, queue => queue.obliterate({ force: true }))
+      }
+    })
+
+    describe('between sessions', () => {
+      const other = `${sessionId}-other`
+
+      afterEach(async () => {
+        for (const { service } of [...open]) await shutdown(service)
+        await withQueue(other, queue => queue.obliterate({ force: true }))
+      })
+
+      it('does not let a send that is going to be refused take room from one that fits', async () => {
+        const service = await boot({ ...BUDGET, SEND_QUEUE_MAX_BYTES_TOTAL: '2500000' })
+        ready = false
+        await service.submit(image())
+        await service.submit(image())
+        await service.submit({ ...text('open the lane'), sessionId: other })
+
+        // The send that does not fit stays undecided while the other one asks
+        let release = (): void => undefined
+        const gate = new Promise<void>(resolve => {
+          release = resolve
+        })
+        // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the queue below
+        const real = Queue.prototype.getRanges
+        let held = false
+        jest.spyOn(Queue.prototype, 'getRanges').mockImplementation(async function (
+          this: Queue,
+          ...args: Parameters<typeof real>
+        ) {
+          const mine = !held && this.name === sendQueueName(sessionId)
+          if (mine) held = true
+          const ids = await real.apply(this, args)
+          if (mine) await gate
+          return ids
+        })
+        const undecided = Promise.allSettled([service.submit(image())])
+        await until(() => held)
+
+        const [fits] = await Promise.allSettled([
+          service.submit({ ...text('fits'), sessionId: other })
+        ])
+        release()
+        const [refused] = await undecided
+
+        expect(refused.status).toBe('rejected')
+        expect(fits.status).toBe('fulfilled')
+      })
+
+      it('forgets the room of a deleted session, an add still in flight included', async () => {
+        const service = await boot({
+          ...BUDGET,
+          SEND_QUEUE_MAX_BYTES_TOTAL: '2000000',
+          SEND_ENQUEUE_TIMEOUT_MS: '300'
+        })
+        ready = false
+        await service.submit({ ...text('open the lane'), sessionId: other })
+        const add = jest
+          .spyOn(Queue.prototype, 'add')
+          .mockImplementationOnce(() => new Promise(() => undefined))
+        const inFlight = service
+          .submit(image({ sessionId: other }))
+          .catch((error: unknown) => error)
+        await until(() => add.mock.calls.length === 1)
+
+        await removed?.(other)
+        await inFlight
+
+        await service.submit(image())
+        await expect(service.submit(image())).resolves.toMatchObject({})
+      })
+
+      it('keeps a job counted when an older reading of the queue ends after it landed', async () => {
+        const service = await boot({ ...BUDGET, SEND_QUEUE_MAX_BYTES_TOTAL: '2000000' })
+        ready = false
+        await service.submit(image())
+        await service.submit({ ...text('open the lane'), sessionId: other })
+        await new Promise(resolve => setTimeout(resolve, 100))
+        let release = (): void => undefined
+        const gate = new Promise<void>(resolve => {
+          release = resolve
+        })
+        // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the queue below
+        const real = Queue.prototype.getRanges
+        let call = 0
+        jest.spyOn(Queue.prototype, 'getRanges').mockImplementation(async function (
+          this: Queue,
+          ...args: Parameters<typeof real>
+        ) {
+          call += 1
+          const mine = call
+          // The third reading is the one after the second add: it never ends, so it corrects nothing
+          if (mine === 3) return new Promise<string[]>(() => undefined)
+          const ids = await real.apply(this, args)
+          if (mine === 1) await gate
+          return ids
+        })
+        const stale = service.ensureRoom(sessionId)
+        await until(() => call === 1)
+
+        await service.submit(image())
+        release()
+        await stale
+
+        await expect(service.submit(image({ sessionId: other }))).rejects.toMatchObject({
+          details: { scope: 'global', measure: 'bytes' }
+        })
+      })
+    })
+
+    it('drops the media of a job that ended while Postgres is not answering', async () => {
+      idempotency.complete.mockImplementationOnce(() => new Promise(() => undefined))
+      const service = await boot(BUDGET)
+
+      const { jobId } = await service.submit(image({ idempotencyKey: 'slow-database' }))
+
+      await until(async () => (await storedBytes(sessionId, jobId)) < 1000)
+    })
+
+    it('drops the media of the last job before a shutdown closes the queue', async () => {
+      const service = await boot(BUDGET)
+      // eslint-disable-next-line @typescript-eslint/unbound-method -- called with the job below
+      const real = Job.prototype.getState
+      jest.spyOn(Job.prototype, 'getState').mockImplementationOnce(async function (this: Job) {
+        await new Promise(resolve => setTimeout(resolve, 200))
+        return real.call(this)
+      })
+      const { jobId } = await service.submit(image(), { waitMs: 5000 })
+
+      await shutdown(service)
+
+      expect(await storedBytes(sessionId, jobId)).toBeLessThan(1000)
+    })
+
+    it('counts the jobs a previous process left in Redis', async () => {
+      const first = await boot(BUDGET)
+      ready = false
+      await first.submit(image())
+      await first.submit(image())
+      await shutdown(first)
+
+      const second = await boot(BUDGET)
+
+      await expect(second.submit(image())).rejects.toMatchObject({
+        details: { scope: 'session', measure: 'bytes' }
+      })
+    })
+
+    it('drops the media of a job that ended from Redis and keeps its answer', async () => {
+      const service = await boot(BUDGET)
+
+      const { jobId, outcome } = await service.submit(image(), { waitMs: 5000 })
+
+      expect(outcome).toMatchObject({ ok: true })
+      await until(async () => (await storedBytes(sessionId, jobId)) < 1000)
+      await expect(service.status(sessionId, jobId)).resolves.toMatchObject({ status: 'sent' })
+      expect(client.callsOf('sendMessage')).toHaveLength(1)
+    })
+
+    it('never sends a job again without its media when someone retries it by hand', async () => {
+      const service = await boot(BUDGET)
+      client.failNext('sendMessage', new WaOperationError('sendMessage', 'no'))
+      const { jobId } = await service.submit(image(), { waitMs: 5000 })
+      await until(async () => (await storedBytes(sessionId, jobId)) < 1000)
+      // As if it had failed before the dispatch, the one case that carries no mark
+      await withQueue(sessionId, async queue => {
+        const job = (await queue.getJob(jobId)) as Job<SendJobData> | undefined
+        if (!job) throw new Error('no job')
+        const rest = { ...job.data }
+        delete rest.dispatchedAt
+        await job.updateData(rest)
+        published = []
+        await job.retry('completed')
+      })
+
+      await until(() => published.some(entry => entry.event === 'message_failed'))
+      expect(client.callsOf('sendMessage')).toHaveLength(1)
+    })
+
+    it('answers 503 with nothing queued when Redis has no memory left for the add', async () => {
+      const service = await boot()
+      const refusal = Object.assign(
+        new Error("OOM command not allowed when used memory > 'maxmemory'. script: abc"),
+        { name: 'ReplyError' }
+      )
+      jest.spyOn(Queue.prototype, 'add').mockRejectedValueOnce(refusal)
+
+      await expect(service.submit(text('x'))).rejects.toMatchObject({
+        code: 'QUEUE_UNAVAILABLE',
+        status: 503,
+        nothingQueued: true,
+        details: { queued: false }
+      })
+    })
+
+    it('tells a caller there is no room without queueing anything', async () => {
+      const service = await boot({ SEND_QUEUE_MAX_PER_SESSION: '1' })
+      ready = false
+      await expect(service.ensureRoom(sessionId)).resolves.toBeUndefined()
+      await service.submit(text('a'))
+
+      await expect(service.ensureRoom(sessionId)).rejects.toMatchObject({
+        code: 'SEND_QUEUE_FULL',
+        details: { scope: 'session', measure: 'jobs', limit: 1 }
+      })
     })
   })
 
@@ -1343,7 +1630,7 @@ describe('send queue (integration)', () => {
     it('answers 503 not queued, and gives the place back, when Redis fails while the room is counted', async () => {
       const service = await boot({ SEND_QUEUE_MAX_PER_SESSION: '1' })
       jest
-        .spyOn(Queue.prototype, 'getJobCounts')
+        .spyOn(Queue.prototype, 'getRanges')
         .mockRejectedValueOnce(new Error('Connection is closed.'))
 
       await expect(service.submit(text('x'))).rejects.toMatchObject({

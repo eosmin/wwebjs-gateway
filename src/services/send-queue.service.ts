@@ -12,6 +12,7 @@ import { IdempotencyRepository } from '../database/repositories/idempotency.repo
 import { SessionsRepository } from '../database/repositories/sessions.repository.js'
 import { MetricsService } from '../infra/metrics/metrics.service.js'
 import { closeQueue, closeWorker } from '../infra/redis/bullmq-close.js'
+import { isRedisOutOfMemory } from '../infra/redis/redis-errors.js'
 import { RedisService } from '../infra/redis/redis.service.js'
 import { EventPipelineService } from '../whatsapp/event-pipeline.service.js'
 import { SessionManager } from '../whatsapp/session-manager.service.js'
@@ -27,7 +28,9 @@ import {
   type SendJobResult,
   type SendJobStatus,
   outcomeToJson,
-  sendTooLate
+  sendTooLate,
+  jobDataBytes,
+  withoutMedia
 } from './send-queue.job.js'
 import { SendJobDelayed, SendJobProcessor, SendJobYield } from './send-queue.processor.js'
 
@@ -57,10 +60,38 @@ const MAX_STALLS = 5
 const STEP_ASIDE_MAX_MS = 30_000
 // BullMQ writes the score of a delayed job as its due time in ms times this, plus a counter
 const DELAYED_SCORE_UNIT = 0x1000
+// The states of a job that is still owed: it counts against the limits of the queue
+const PENDING_STATES = ['waiting', 'delayed', 'active', 'prioritized'] as const
 // The ids of the waiting and delayed jobs the order check reads: more than any real backlog
 const ORDER_CHECK_IDS = 10_000
 
 type SendQueue = Queue<SendJobData, SendJobResult>
+
+// What the pending jobs of a queue amount to
+interface Load {
+  jobs: number
+  bytes: number
+}
+
+const NO_LOAD: Load = { jobs: 0, bytes: 0 }
+
+// Room held by a send that was admitted and whose add has not finished
+interface Reservation {
+  sessionId: string
+  bytes: number
+}
+
+interface Refusal {
+  message: string
+  details: { scope: 'session' | 'global'; measure: 'jobs' | 'bytes'; limit: number }
+}
+
+const refusalOf = (
+  scope: Refusal['details']['scope'],
+  measure: Refusal['details']['measure'],
+  limit: number,
+  message: string
+): Refusal => ({ message, details: { scope, measure, limit } })
 
 // Everything one session has: its queue, the worker that drains it and the state of its breaker
 interface Lane {
@@ -73,6 +104,8 @@ interface Lane {
   breakerTimer: NodeJS.Timeout | undefined
   // True from the moment the call to WhatsApp starts until the job is accounted for
   dispatching: boolean
+  // The files of ended jobs that are being dropped from Redis: the queue closes after them
+  readonly discards: Set<Promise<void>>
 }
 
 // A caller that waits for the result of one job
@@ -107,10 +140,16 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
   // Sends without a key whose add was not confirmed in time: their caller was told to check before
   // sending again, so the job must never go out if it landed. One instance by design, so memory.
   private readonly abandoned = new Set<string>()
-  // Sends waiting or running per session, as the last count of Redis saw them; the admission cap reads it
-  private readonly pending = new Map<string, number>()
-  // Sends accepted by this process whose add has not finished, so a burst cannot all pass the cap at once
-  private readonly adding = new Map<string, number>()
+  // The load of each session, as the last reading of Redis saw it; the limits of the whole gateway read
+  // it. It is never counted up and down on its own: every reading replaces it, so it cannot drift
+  private readonly pending = new Map<string, Load>()
+  // Sends admitted by this process whose add has not finished, so a burst cannot all pass a limit at once
+  private readonly adding = new Set<Reservation>()
+  // The checks that are reading Redis: each is told of every send admitted meanwhile, which its
+  // reading may miss although its reservation is gone by the time it decides
+  private readonly checks = new Set<Set<Reservation>>()
+  // How many adds of each session have landed, so a reading that began before one does not replace it
+  private readonly landed = new Map<string, number>()
 
   constructor(
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -163,12 +202,13 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     // Nothing is queued while Redis cannot take it: the add would wait in the connection's offline queue
     // and go out after the caller was told it failed, so a retry would send the message twice
     this.assertAvailable()
-    const lane = await this.admit(job.sessionId)
+    const bytes = jobDataBytes({ ...job, enqueuedAt: stamp })
+    const { lane, reservation } = await this.admit(job.sessionId, bytes)
     const jobId = options.jobId ?? randomUUID()
     // Asked after everything that can take long (the claim of the key, the lane, the count)
     const left = options.deadline === undefined ? Infinity : options.deadline - Date.now()
     if (left <= 0) {
-      this.releaseReservation(job.sessionId)
+      this.adding.delete(reservation)
       throw sendTooLate(this.config.SEND_ENQUEUE_TIMEOUT_MS)
     }
     const waiting =
@@ -177,12 +217,16 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
         : this.waitFor(job.sessionId, jobId, Math.min(options.waitMs, left))
     try {
       await this.add(lane, job, jobId, stamp, options.jobId !== undefined)
+      this.count(job.sessionId, bytes)
     } catch (error: unknown) {
+      // An add nobody confirmed may have landed: it takes its room until Redis is read again
+      if (error instanceof ServiceBusyError && !error.nothingQueued)
+        this.count(job.sessionId, bytes)
       // The caller gets the error, not a wait; the timer must not outlive the call
       this.waiters.get(jobId)?.settle()
       throw error
     } finally {
-      this.releaseReservation(job.sessionId)
+      this.adding.delete(reservation)
     }
     // The job is in Redis already: a gauge that cannot be read must not hold the answer back (a caller
     // that was kept waiting would be told it failed, and a retry would send the message twice)
@@ -225,62 +269,169 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     )
   }
 
-  // Reserves a place for the add (released by `submit` once the add ends), opens the lane and checks the
-  // room. The reservation comes first and synchronously, so a burst of requests sees each other: the
-  // k-th one counts the k-1 before it, whether or not their jobs have reached Redis yet. Nothing was
-  // added when this fails, so any failure here is "unavailable, not queued" and the caller may retry.
-  private async admit(sessionId: string): Promise<Lane> {
-    const before = this.adding.get(sessionId) ?? 0
-    this.adding.set(sessionId, before + 1)
+  // Whether the queue could take one more send, for a caller that has costly work to do before it has
+  // one (downloading its media). It reserves nothing: `submit` decides again, with the real size
+  async ensureRoom(sessionId: string): Promise<void> {
+    this.sessions.status(sessionId)
+    this.assertAvailable()
+    await this.checkRoom(sessionId, 1, () => undefined)
+  }
+
+  // Reserves room for the add (released by `submit` once the add ends) when the send fits
+  private async admit(
+    sessionId: string,
+    bytes: number
+  ): Promise<{ lane: Lane; reservation: Reservation }> {
+    const reservation = { sessionId, bytes }
+    const lane = await this.checkRoom(sessionId, bytes, () => {
+      this.adding.add(reservation)
+      for (const seen of this.checks) seen.add(reservation)
+    })
+    return { lane, reservation }
+  }
+
+  // Opens the lane, reads its load from Redis and refuses a send of `bytes` that does not fit. `accept`
+  // runs in the same turn as the decision, so a burst cannot pass a limit together, and a send that is
+  // refused never takes room from another. Nothing was added when this fails, so any failure here is
+  // "unavailable, not queued" and the caller may retry
+  private async checkRoom(sessionId: string, bytes: number, accept: () => void): Promise<Lane> {
+    const seen = new Set(this.adding)
+    this.checks.add(seen)
     try {
       const lane = await withTimeout(
         this.lane(sessionId),
         this.config.SEND_ENQUEUE_TIMEOUT_MS,
         'send queue'
       )
-      const counts = await withTimeout(
-        lane.queue.getJobCounts('waiting', 'delayed', 'active', 'prioritized'),
-        this.config.SEND_ENQUEUE_TIMEOUT_MS,
-        'send queue'
-      )
-      const own = Object.values(counts).reduce((sum, n) => sum + n, 0)
-      this.pending.set(sessionId, own)
-      this.assertRoom(sessionId, own + before)
+      const stored = await this.measure(lane)
+      if (this.refusal(sessionId, stored, seen, bytes)?.details.scope === 'global') {
+        // The others are as last read: a job of theirs may have left since (expired, removed by hand)
+        await this.measureOthers(sessionId)
+      }
+      const refused = this.refusal(sessionId, stored, seen, bytes)
+      if (refused) throw this.full(refused)
+      accept()
       return lane
     } catch (error: unknown) {
-      this.releaseReservation(sessionId)
       if (error instanceof ServiceBusyError || error instanceof NotFoundError) throw error
       throw this.unavailable(true, false)
+    } finally {
+      this.checks.delete(seen)
     }
   }
 
-  private releaseReservation(sessionId: string): void {
-    const left = (this.adding.get(sessionId) ?? 0) - 1
-    if (left > 0) this.adding.set(sessionId, left)
-    else this.adding.delete(sessionId)
+  // The pending jobs of a queue and the bytes of their data, both read from Redis. The size of each is
+  // asked for without loading it: the data of one can be a file of tens of MB
+  private async measure(lane: Lane): Promise<Load> {
+    const before = this.landed.get(lane.sessionId)
+    const load = await withTimeout(
+      this.readLoad(lane.queue),
+      this.config.SEND_ENQUEUE_TIMEOUT_MS,
+      'send queue load'
+    )
+    // A session that is being deleted takes no room any more, and a reading that an add overtook is old
+    if (this.lanes.has(lane.sessionId) && this.landed.get(lane.sessionId) === before) {
+      this.pending.set(lane.sessionId, load)
+    }
+    return load
   }
 
-  private assertRoom(sessionId: string, own: number): void {
-    const { SEND_QUEUE_MAX_PER_SESSION: perSession, SEND_QUEUE_MAX_TOTAL: total } = this.config
-    let others = 0
-    let reservedElsewhere = 0
-    for (const [id, count] of this.pending) if (id !== sessionId) others += count
-    for (const [id, count] of this.adding) if (id !== sessionId) reservedElsewhere += count
-    const scope =
-      own >= perSession
-        ? 'session'
-        : others + reservedElsewhere + own >= total
-          ? 'global'
-          : undefined
-    if (scope === undefined) return
-    throw new ServiceBusyError(
+  private async readLoad(queue: SendQueue): Promise<Load> {
+    const ids = await queue.getRanges([...PENDING_STATES], 0, -1)
+    if (ids.length === 0) return NO_LOAD
+    const sizes = this.redis.client.pipeline()
+    for (const id of ids) sizes.hstrlen(queue.toKey(id), 'data')
+    let bytes = 0
+    for (const [error, size] of (await sizes.exec()) ?? []) {
+      if (error !== null) throw error
+      bytes += Number(size)
+    }
+    return { jobs: ids.length, bytes }
+  }
+
+  private async measureOthers(sessionId: string): Promise<void> {
+    const others = [...this.settledLanes.values()].filter(lane => lane.sessionId !== sessionId)
+    await Promise.all(others.map(lane => this.measure(lane)))
+  }
+
+  // A job that just landed counts at once, until the next reading of Redis
+  private count(sessionId: string, bytes: number): void {
+    if (!this.lanes.has(sessionId)) return
+    const load = this.pending.get(sessionId) ?? NO_LOAD
+    this.pending.set(sessionId, { jobs: load.jobs + 1, bytes: load.bytes + bytes })
+    this.landed.set(sessionId, (this.landed.get(sessionId) ?? 0) + 1)
+  }
+
+  // The first limit a send of `bytes` would break: what its own session has in Redis (`stored`), what
+  // the others had when last read, and the sends that were being added during the check (`reserved`)
+  private refusal(
+    sessionId: string,
+    stored: Load,
+    reserved: ReadonlySet<Reservation>,
+    bytes: number
+  ): Refusal | undefined {
+    const {
+      SEND_QUEUE_MAX_PER_SESSION: perSession,
+      SEND_QUEUE_MAX_TOTAL: total,
+      SEND_QUEUE_MAX_BYTES_PER_SESSION: sessionBytes,
+      SEND_QUEUE_MAX_BYTES_TOTAL: totalBytes
+    } = this.config
+    const own = { ...stored }
+    const all = { jobs: 0, bytes: 0 }
+    for (const reservation of reserved) {
+      const load = reservation.sessionId === sessionId ? own : all
+      load.jobs += 1
+      load.bytes += reservation.bytes
+    }
+    for (const [id, load] of this.pending) {
+      if (id === sessionId) continue
+      all.jobs += load.jobs
+      all.bytes += load.bytes
+    }
+    all.jobs += own.jobs
+    all.bytes += own.bytes
+    if (own.jobs >= perSession) {
+      return refusalOf(
+        'session',
+        'jobs',
+        perSession,
+        `The session already has ${own.jobs} sends waiting (SEND_QUEUE_MAX_PER_SESSION is ${perSession})`
+      )
+    }
+    if (all.jobs >= total) {
+      return refusalOf(
+        'global',
+        'jobs',
+        total,
+        `The gateway already has ${total} sends waiting (SEND_QUEUE_MAX_TOTAL)`
+      )
+    }
+    if (own.bytes + bytes > sessionBytes) {
+      return refusalOf(
+        'session',
+        'bytes',
+        sessionBytes,
+        `The sends waiting in the session leave no room for this one (SEND_QUEUE_MAX_BYTES_PER_SESSION is ${sessionBytes})`
+      )
+    }
+    if (all.bytes + bytes > totalBytes) {
+      return refusalOf(
+        'global',
+        'bytes',
+        totalBytes,
+        `The sends waiting in the gateway leave no room for this one (SEND_QUEUE_MAX_BYTES_TOTAL is ${totalBytes})`
+      )
+    }
+    return undefined
+  }
+
+  private full({ message, details }: Refusal): ServiceBusyError {
+    return new ServiceBusyError(
       'SEND_QUEUE_FULL',
       this.retryAfterSeconds(this.config.SEND_MIN_INTERVAL_MS + this.config.SEND_JITTER_MS),
       true,
-      scope === 'session'
-        ? `The session already has ${own} sends waiting (SEND_QUEUE_MAX_PER_SESSION is ${perSession})`
-        : `The gateway already has ${total} sends waiting (SEND_QUEUE_MAX_TOTAL)`,
-      { scope, limit: scope === 'session' ? perSession : total }
+      message,
+      details
     )
   }
 
@@ -324,10 +475,22 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     try {
       await withTimeout(adding, this.config.SEND_ENQUEUE_TIMEOUT_MS, 'send queue add')
     } catch (error: unknown) {
+      if (isRedisOutOfMemory(error)) throw this.outOfMemory()
       if (!(error instanceof WhatsAppError)) throw error
       if (!keyed) this.abandon(lane, jobId, adding)
       throw this.unavailable(false, keyed)
     }
+  }
+
+  // The add was refused as a whole, so nothing was queued and the same request may be repeated
+  private outOfMemory(): ServiceBusyError {
+    return new ServiceBusyError(
+      'QUEUE_UNAVAILABLE',
+      this.retryAfterSeconds(this.config.SEND_ENQUEUE_TIMEOUT_MS),
+      true,
+      'The send queue (Redis) has no memory left, so the message was not accepted',
+      { queued: false }
+    )
   }
 
   private abandon(lane: Lane, jobId: string, adding: Promise<unknown>): void {
@@ -481,7 +644,8 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
       abort,
       consecutiveHardFailures: 0,
       breakerTimer: undefined,
-      dispatching: false
+      dispatching: false,
+      discards: new Set()
     }
     this.settledLanes.set(sessionId, lane)
     this.notifyQueuesChanged()
@@ -520,6 +684,12 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     if (lane.breakerTimer) clearTimeout(lane.breakerTimer)
     // close() waits for the job in hand; a job stuck in WhatsApp must not hold the shutdown forever
     await closeWorker(lane.worker, this.redis.client, CLOSE_TIMEOUT_MS, 'send worker close')
+    // Bounded: a Redis that does not answer must not hold the shutdown
+    await withTimeout(
+      Promise.all(lane.discards),
+      this.config.SEND_ENQUEUE_TIMEOUT_MS,
+      'media discard'
+    ).catch(() => undefined)
     await closeQueue(lane.queue, this.redis.client, 'send queue close')
     this.settledLanes.delete(lane.sessionId)
     this.notifyQueuesChanged()
@@ -550,7 +720,7 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     const pending = this.lanes.get(sessionId)
     this.lanes.delete(sessionId)
     this.pending.delete(sessionId)
-    this.adding.delete(sessionId)
+    this.landed.delete(sessionId)
     if (!pending) return
     // A lane that never opened has nothing to close, but its queue may hold jobs
     const lane = await pending.catch(() => undefined)
@@ -586,6 +756,7 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
           markDispatched: async () => {
             // Set first: from the moment the mark may be in Redis the memory guard must see a send
             lane.dispatching = true
+            const unmarked = job.data
             try {
               await job.updateData({ ...job.data, dispatchedAt: Date.now() })
               // Asked last: the add may have been given up while the job waited, or just now
@@ -593,6 +764,8 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
             } catch (error: unknown) {
               // The call to WhatsApp never started, so this is not an unknown outcome
               lane.dispatching = false
+              // BullMQ keeps the data it failed to write: a later write must not carry that mark
+              if (isRedisOutOfMemory(error)) job.data = unmarked
               throw error
             }
           },
@@ -812,6 +985,9 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
   ): Promise<void> {
     const jobId = job.id ?? ''
     this.abandoned.delete(jobId)
+    // At once and beside the rest: a slow database or bus must not keep the file in Redis
+    const dropped = this.guarded(lane, 'media discard', () => this.discardMedia(job))
+    lane.discards.add(dropped)
     await this.guarded(lane, 'idempotency', () => this.recordIdempotency(job.data, result.outcome))
     const waiter = this.waiters.get(jobId)
     if (waiter) {
@@ -819,7 +995,18 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     } else {
       await this.guarded(lane, 'event', () => this.announce(lane, jobId, job.data, result.outcome))
     }
+    await dropped
+    lane.discards.delete(dropped)
     await this.refreshDepth(lane)
+  }
+
+  // BullMQ keeps a job that ended for hours: its file goes at once. Asked from Redis first, because a
+  // job that was not recorded as ended runs again and needs it
+  private async discardMedia(job: Job<SendJobData, SendJobResult>): Promise<void> {
+    const rest = withoutMedia(job.data)
+    if (!rest) return
+    const state = await job.getState()
+    if (state === 'completed' || state === 'failed') await job.updateData(rest)
   }
 
   // The key ends with the job, so a replay after BullMQ has dropped the job still gets the answer
@@ -899,13 +1086,13 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
   private async refreshDepth(lane: Lane): Promise<void> {
     try {
       const counts = await withTimeout(
-        lane.queue.getJobCounts('waiting', 'delayed', 'active', 'prioritized'),
+        lane.queue.getJobCounts('waiting', 'delayed'),
         this.config.SEND_ENQUEUE_TIMEOUT_MS,
         'send queue depth'
       )
       const depth = (counts.waiting ?? 0) + (counts.delayed ?? 0)
       this.metrics.metrics.sendQueueDepth.set({ session: lane.sessionId }, depth)
-      this.pending.set(lane.sessionId, depth + (counts.active ?? 0) + (counts.prioritized ?? 0))
+      await this.measure(lane)
     } catch {
       // A gauge is not worth failing a send for
     }
