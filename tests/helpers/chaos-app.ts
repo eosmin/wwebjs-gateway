@@ -97,6 +97,13 @@ export async function bootGateway(
     })
   }
   client().emit({ event: 'ready', data: {} })
+  // Applied after the account is read and the row written: a send that gets there first is refused
+  await eventually(
+    async () =>
+      (await call('GET', `/v1/sessions/${sessionId}`)).json<{ status: string }>().status ===
+      'ready',
+    { what: 'the session to be ready' }
+  )
   expect(
     (
       await call('PATCH', `/v1/sessions/${sessionId}`, {

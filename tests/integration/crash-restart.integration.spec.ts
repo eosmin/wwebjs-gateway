@@ -174,11 +174,15 @@ describe('crash while a send is in flight (chaos)', () => {
     const crashed = await boot()
     const sessionId = await crashed.openSession()
     await crashed.command({ cmd: 'hold-sends', sessionId })
-    // Never answered: the process dies with it
-    const lost = crashed.send(sessionId, 'in flight', 'killed-send').catch(() => undefined)
-    await crashed.untilSeen('send-started')
+    // Never answered: the process dies with it. An answer before the dispatch says why there was none
+    const lost = crashed.send(sessionId, 'in flight', 'killed-send').then(
+      answer => `answered ${answer.status} ${JSON.stringify(answer.body)}`,
+      () => 'cut off'
+    )
+    const dispatched = crashed.untilSeen('send-started').then(() => 'dispatched')
+    expect(await Promise.race([dispatched, lost])).toBe('dispatched')
     expect((await crashed.kill()).signal).toBe('SIGKILL')
-    await lost
+    expect(await lost).toBe('cut off')
 
     const restarted = await boot()
     await restarted.emitWhenPresent(sessionId, { event: 'ready', data: {} })
@@ -187,11 +191,13 @@ describe('crash while a send is in flight (chaos)', () => {
     await eventually(
       async () => {
         answer = await restarted.send(sessionId, 'in flight', 'killed-send')
-        return answer.status === 502
+        // 202: still queued. Any other answer is how it ended, and is judged below
+        return answer.status !== 202
       },
       { what: 'the job of the killed process to end', timeoutMs: 150_000, everyMs: 5_000 }
     )
 
+    expect(answer?.status).toBe(502)
     expect(answer?.body).toMatchObject({ error: { code: 'UNKNOWN_OUTCOME' } })
     // A later message goes out: the lane moved on, and it is the only send this process ever made
     expect((await restarted.send(sessionId, 'after')).status).toBe(201)
