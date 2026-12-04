@@ -27,7 +27,7 @@ module.exports = {
   // files run here too (they are the bulk of the measure: the integration suites alone leave the pure
   // logic uncovered), and the integration job of CI runs this config with `--coverage`.
   coverageThreshold: {
-    './src/services/send-queue.!(service).ts': {
+    './src/services/send-queue.*.ts': {
       lines: 90,
       functions: 90,
       statements: 90,
@@ -45,24 +45,15 @@ module.exports = {
       statements: 90,
       branches: 90
     },
-    // The two files below do not reach 90 yet (measured with the unit specs and the send-queue and
-    // event-pipeline integration suites: send-queue.service.ts 81 % of the branches and 86 % of the
-    // functions, event-pipeline.service.ts 82 % of the branches). Much of the gap is the branches the
-    // compiler emits for the decorator metadata of their constructors. Their own threshold is the floor
-    // that holds today, and the 90 % stays the goal: IMPLEMENTATION_PLAN 10.4 (F20) says how it is closed.
-    // The globs above leave these two files out (`!(service)`): a threshold of a path and one of a glob
-    // both apply to a file that matches them.
-    './src/services/send-queue.service.ts': {
-      lines: 90,
-      functions: 85,
-      statements: 90,
-      branches: 80
-    },
+    // 35 of its 40 branches is all that can run: the other 5 are the guards the compiler emits for the
+    // decorator metadata of the constructor, whose false side cannot happen. Every branch of the code
+    // is covered, so the floor is that number. The glob above leaves the file out (`!(service)`): a
+    // threshold of a path and one of a glob both apply to a file that matches them.
     './src/whatsapp/event-pipeline.service.ts': {
       lines: 90,
       functions: 90,
       statements: 90,
-      branches: 80
+      branches: 87
     }
   }
 }

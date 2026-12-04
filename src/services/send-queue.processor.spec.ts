@@ -287,11 +287,15 @@ describe('SendJobProcessor', () => {
     }
 
     it('leaves the lane instead of waiting out the cold gap, with the time it will wait', async () => {
-      const { waitedMs } = await held('cold_send_gap', 60_000)
+      // The clock does not move: the time of the run itself adds nothing to what is counted
+      jest.useFakeTimers({ doNotFake: ['hrtime', 'nextTick', 'setImmediate'] })
+      try {
+        const { waitedMs } = await held('cold_send_gap', 60_000)
 
-      // The time of the run itself (a few ms) is added to the 1000 ms already waited
-      expect(waitedMs).toBeGreaterThanOrEqual(61_000)
-      expect(waitedMs).toBeLessThan(62_000)
+        expect(waitedMs).toBe(61_000)
+      } finally {
+        jest.useRealTimers()
+      }
     })
 
     // Quiet hours are exempt from SEND_POLICY_MAX_WAIT_MS: counting the night as waited would end
