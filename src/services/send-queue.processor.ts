@@ -41,6 +41,7 @@ export interface SendJobDependencies {
 
 // What the processor needs from the job it runs, so it never touches BullMQ
 export interface SendJobHooks {
+  recordBudgetSpent: (at: number) => Promise<void>
   markDispatched: () => Promise<void>
   clearDispatched: () => Promise<void>
 }
@@ -144,10 +145,14 @@ export class SendJobProcessor {
 
     // When the client of the session first failed before the dispatch, so the retries have a budget of their own
     let troubleSince: number | undefined
+    let spentAt = data.budgetSpentAt
     for (;;) {
       const client = await this.awaitReady(pause)
       if ('outcome' in client) return client
-      const rejected = await this.awaitPolicy(data, waited, pause)
+      const rejected = await this.awaitPolicy(data, spentAt, waited, pause, async at => {
+        spentAt = at
+        await this.rememberSpent(hooks, at)
+      })
       if (rejected) return rejected
       await this.pace(pause)
 
@@ -228,18 +233,26 @@ export class SendJobProcessor {
   // place, and the messages of a conversation must leave in the order they were accepted
   private async awaitPolicy(
     data: SendJobData,
+    spentAt: number | undefined,
     waited: () => number,
-    pause: (ms: number) => Promise<void>
+    pause: (ms: number) => Promise<void>,
+    onSpent: (at: number) => Promise<void>
   ): Promise<SendJobResult | undefined> {
     for (;;) {
       const body = bodyOf(data)
+      let spentNow: number | undefined
       const decision = await this.deps.policy.admit({
         sessionId: this.sessionId,
         chatId: data.chatId,
         waitedMs: waited(),
+        spentAt,
+        onSpent: at => (spentNow = at),
         ...(body === undefined ? {} : { body })
       })
-      if (decision.decision === 'allow') return undefined
+      if (decision.decision === 'allow') {
+        if (spentNow !== undefined) await onSpent(spentNow)
+        return undefined
+      }
       if (decision.decision === 'reject') {
         return failure({
           code: decision.code,
@@ -252,6 +265,18 @@ export class SendJobProcessor {
       }
       await pause(decision.delayMs)
     }
+  }
+
+  // Written at once, so a restart before the dispatch does not spend the budgets again. A write that
+  // fails costs at most that, so the accepted send goes on
+  private async rememberSpent(hooks: SendJobHooks, at: number): Promise<void> {
+    await hooks.recordBudgetSpent(at).catch((error: unknown) => {
+      this.logger.warn(
+        `[${this.sessionId}] The spent budgets of a send were not recorded (${
+          isRedisOutOfMemory(error) ? 'Redis out of memory' : toErrorBody(error).code
+        })`
+      )
+    })
   }
 
   // SEND_MIN_INTERVAL_MS between two sends of the session, plus a random part up to SEND_JITTER_MS

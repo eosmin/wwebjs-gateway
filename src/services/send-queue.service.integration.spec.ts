@@ -17,7 +17,7 @@ import type { SessionManager } from '../whatsapp/session-manager.service.js'
 import { WaOperationError } from '../whatsapp/wa-errors.js'
 import type { WatchdogService } from '../whatsapp/watchdog.service.js'
 
-import type { SendPolicyService } from './send-policy.service.js'
+import type { SendIntent, SendPolicyService } from './send-policy.service.js'
 import type { NewSendJob, SendJobData } from './send-queue.job.js'
 import { SendQueueService, sendQueueName } from './send-queue.service.js'
 
@@ -515,6 +515,31 @@ describe('send queue (integration)', () => {
       expect(await job?.getState()).toBe('delayed')
       await queue.close()
       await redis.onApplicationShutdown()
+    })
+
+    it('keeps what a send paid to the budgets until it ends, written before the dispatch mark', async () => {
+      policy.admit.mockImplementationOnce((intent: SendIntent) => {
+        intent.onSpent?.(1_000)
+        return Promise.resolve({ decision: 'allow' })
+      })
+      const service = await boot()
+      const { jobId } = await service.submit(text('tecleando', { humanize: { typing: 1500 } }))
+      const dataOf = (): Promise<SendJobData | undefined> =>
+        withQueue(sessionId, async queue => {
+          const job = (await queue.getJob(jobId)) as Job<SendJobData> | undefined
+          return job?.data
+        })
+
+      await until(async () => (await dataOf())?.budgetSpentAt === 1_000)
+      expect((await dataOf())?.dispatchedAt).toBeUndefined()
+      expect(sentBodies()).toEqual([])
+
+      // A retry by hand of the ended job pays again
+      await until(async () => {
+        const data = await dataOf()
+        return data !== undefined && data.budgetSpentAt === undefined
+      })
+      expect(sentBodies()).toEqual(['tecleando'])
     })
 
     it('ends a job that was being dispatched when the process died as UNKNOWN_OUTCOME', async () => {

@@ -60,6 +60,9 @@ const HELD_OPT_OUT_LIMIT = 10_000
 const HELD_TEXT_MAX_LENGTH = 128
 // A full room refuses every further message of an outage; it is logged once per this long
 const HELD_FULL_LOG_MS = 10_000
+// What a job paid to the budgets covers its retries for this long: the shortest windows have
+// forgotten the send by then, so a job that goes out later pays again
+const ADMISSION_TTL_MS = 3_600_000
 // The settings of a session are read again after this long; a change through the API is applied at
 // once by `invalidateSettings`, and one made directly in the database within this time
 const SETTINGS_TTL_MS = 30_000
@@ -71,6 +74,10 @@ export interface SendIntent {
   body?: string | undefined
   // Milliseconds the policy has already held this job
   waitedMs: number
+  // When the budgets were spent for this job, by an earlier admission whose send never left
+  spentAt?: number | undefined
+  // Told when this admission spends the budgets, so the job can carry it to its next one
+  onSpent?: (at: number) => void
 }
 
 // The outcome of a send as the health throttle counts it: only hard failures (a send exception, a
@@ -258,8 +265,9 @@ export class SendPolicyService {
     return decision
   }
 
-  // The answer right before dispatch. `allow` spends the budgets; `delay` spends nothing, so the
-  // job asks again when it is its turn. A delay that would push the job past
+  // The answer right before dispatch. `allow` spends the budgets, once per job: one that comes back
+  // with `spentAt` is judged again by every rule that refuses and by quiet hours; it neither waits
+  // for a budget nor spends it, but the pacing of what follows counts from this try. `delay` spends nothing, so the job asks again when it is its turn. A delay that would push the job past
   // SEND_POLICY_MAX_WAIT_MS ends it instead (quiet hours aside). Anything that goes wrong while
   // deciding, Postgres included, is a delay: the policy never allows what it could not check.
   admit(intent: SendIntent): Promise<PolicyDecision> {
@@ -289,11 +297,23 @@ export class SendPolicyService {
     // Nothing is allowed while a message may be waiting to be compared with the keywords
     if (!state || !settled) return this.unavailable(intent)
 
-    const delays = this.delaysOf(context, intent, state)
+    const paid = this.isPaid(context, intent, state)
+    const delays = this.delaysOf(context, intent, state).filter(
+      delay => !paid || delay.rule === PolicyRule.QUIET_HOURS
+    )
     if (delays.length > 0) return this.waiting(intent, delays)
+    const next = paid ? this.retried(context, intent, state) : this.spend(context, intent, state)
+    if (!(await this.commit(intent.sessionId, next))) return this.unavailable(intent)
+    if (!paid) intent.onSpent?.(context.now)
+    return { decision: 'allow' }
+  }
 
-    const saved = await this.commit(intent.sessionId, this.spend(context, intent, state))
-    return saved ? { decision: 'allow' } : this.unavailable(intent)
+  // Whether the budgets already hold this send. A cold send must also be among the cold chats of the
+  // day: a job admitted as a reply whose conversation closed since then was never counted there.
+  private isPaid(context: Context, intent: SendIntent, state: PolicyState): boolean {
+    if (intent.spentAt === undefined) return false
+    if (Math.abs(context.now - intent.spentAt) >= ADMISSION_TTL_MS) return false
+    return !context.cold || isColdToday(state, intent.chatId, context.now)
   }
 
   // Counts a `getNumberId` lookup made for a cold send against LOOKUPS_PER_DAY: many look-ups of
@@ -948,7 +968,7 @@ export class SendPolicyService {
     ]
     if (cold) {
       delays.push({ rule: PolicyRule.QUIET_HOURS, ms: msUntilQuietEnds(limits.quietHours, now) })
-      if (!state.coldChats.some(entry => entry.chatId === intent.chatId)) {
+      if (!isColdToday(state, intent.chatId, now)) {
         delays.push({
           rule: PolicyRule.COLD_SEND_GAP,
           ms: Math.min(state.lastColdAt, now) + limits.coldSendMinGapMs - now
@@ -964,8 +984,7 @@ export class SendPolicyService {
     return keyedDigest(this.digestSecret, 'send-policy-content', normalizeContent(body))
   }
 
-  // The state after this message went out: every budget spent, and what no rule can look at any
-  // more forgotten, so the saved state stays small
+  // The state after a first admission: every budget spent
   private spend(context: Context, intent: SendIntent, state: PolicyState): PolicyState {
     const { now, cold, limits } = context
     const next = structuredClone(state)
@@ -980,23 +999,54 @@ export class SendPolicyService {
     next.perHour = hour.snapshot()
     next.perDay = day.snapshot()
 
-    const known = next.chats.find(entry => entry.chatId === intent.chatId)
-    const perChat = this.bucket(
-      limits.perChatMaxPerMinute,
-      MS_PER_MINUTE,
-      context,
-      known?.perMinute
-    )
+    const perChat = this.chatBucket(context, intent, next)
     perChat.consume()
-    const entry = { chatId: intent.chatId, lastAt: now, perMinute: perChat.snapshot() }
-    next.chats = [...next.chats.filter(other => other.chatId !== intent.chatId), entry]
 
-    if (cold && !next.coldChats.some(other => other.chatId === intent.chatId)) {
+    const opensGap = cold && !isColdToday(next, intent.chatId, now)
+    if (opensGap) {
+      next.coldChats = next.coldChats.filter(other => other.chatId !== intent.chatId)
       next.coldChats.push({ chatId: intent.chatId, at: now })
-      next.lastColdAt = now
     }
+    return this.departed(context, intent, next, perChat.snapshot(), opensGap)
+  }
+
+  // The state after another try of a message that already paid: nothing is spent, but it leaves now,
+  // so the pacing of what follows and the duplicate guard count from now
+  private retried(context: Context, intent: SendIntent, state: PolicyState): PolicyState {
+    const next = structuredClone(state)
+    const perChat = this.chatBucket(context, intent, next).snapshot()
+    // The cold entry this message opened moves with it: its slot of the day and its gap count from
+    // the departure. One an earlier message opened stays, as it did when this one paid
+    const { spentAt = context.now } = intent
+    const own = context.cold
+      ? next.coldChats.find(other => other.chatId === intent.chatId && other.at >= spentAt)
+      : undefined
+    if (own) own.at = context.now
+    return this.departed(context, intent, next, perChat, own !== undefined)
+  }
+
+  private chatBucket(context: Context, intent: SendIntent, state: PolicyState): TokenBucket {
+    const known = state.chats.find(entry => entry.chatId === intent.chatId)
+    return this.bucket(context.limits.perChatMaxPerMinute, MS_PER_MINUTE, context, known?.perMinute)
+  }
+
+  // Notes that the message leaves now, and forgets what no rule can look at any more, so the saved
+  // state stays small
+  private departed(
+    context: Context,
+    intent: SendIntent,
+    next: PolicyState,
+    perMinute: { tokens: number; at: number },
+    opensGap: boolean
+  ): PolicyState {
+    const { now, limits } = context
+    const entry = { chatId: intent.chatId, lastAt: now, perMinute }
+    next.chats = [...next.chats.filter(other => other.chatId !== intent.chatId), entry]
+    if (opensGap) next.lastColdAt = now
     if (intent.body) {
-      next.sent.push({ hash: this.digestOf(intent.body), chatId: intent.chatId, at: now })
+      const hash = this.digestOf(intent.body)
+      next.sent = next.sent.filter(sent => sent.chatId !== intent.chatId || sent.hash !== hash)
+      next.sent.push({ hash, chatId: intent.chatId, at: now })
     }
 
     const chatsSince = now - Math.max(MS_PER_MINUTE, limits.perChatMinIntervalMs)
@@ -1010,6 +1060,12 @@ export class SendPolicyService {
     next.lookups = next.lookups.slice(-STATE_LIST_LIMIT)
     return next
   }
+}
+
+// Whether the chat is among those written to first in the last day. An older entry stays saved until
+// the next spending, so its age is asked here
+function isColdToday(state: PolicyState, chatId: string, now: number): boolean {
+  return state.coldChats.some(entry => entry.chatId === chatId && entry.at > now - MS_PER_DAY)
 }
 
 function kindOf(error: unknown): string {

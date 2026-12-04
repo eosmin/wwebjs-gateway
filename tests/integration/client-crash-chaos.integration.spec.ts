@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 
-import { Queue } from 'bullmq'
+import { type Job, Queue } from 'bullmq'
 
+import type { SendJobData, SendJobResult } from '../../src/services/send-queue.job.js'
 import { WaDisconnectedError } from '../../src/whatsapp/wa-errors.js'
 import { type ChaosGateway, bootGateway } from '../helpers/chaos-app.js'
 import {
@@ -11,6 +12,9 @@ import {
   startPostgres,
   startRedis
 } from '../helpers/chaos.js'
+import type { FakeWhatsAppClient } from '../helpers/fake-whatsapp-client.js'
+
+type SendQueue = Queue<SendJobData, SendJobResult>
 
 // Step 10.5: the WhatsApp client dies in the middle of a send. The whole gateway runs against real
 // Postgres and Redis (the suite's own containers); the fake client stands in for Chromium and dies
@@ -32,8 +36,9 @@ describe('the client crashes during a send (chaos)', () => {
     postgres = await startPostgres()
     gateway = await bootGateway(
       { DATABASE_URL: postgres.url, REDIS_URL: redis.url },
-      // A client that is gone is looked at again every 100 ms and given up after 3 s
-      { SEND_NOT_READY_RETRY_MS: '100', SEND_MAX_WAIT_MS: '3000' }
+      // A client that is gone is looked at again every 100 ms and given up after 10 s: longer than the
+      // first reconnect of a session, which waits up to 5 s
+      { SEND_NOT_READY_RETRY_MS: '100', SEND_MAX_WAIT_MS: '10000' }
     )
     // The first send to a number looks it up on the client and caches the answer. Warming the cache
     // keeps the crash tests from depending on which of them runs first: a lookup against a dead client
@@ -61,19 +66,33 @@ describe('the client crashes during a send (chaos)', () => {
       .client()
       .sent.filter(message => message.body === body).length
   const body = (label: string): string => `${label}-${randomUUID()}`
-  // The jobs of the session that are not finished
-  const openJobs = async (): Promise<number> => {
+  const withQueue = async <T>(read: (queue: SendQueue) => Promise<T>): Promise<T> => {
     // Imported here for the same reason as PrismaService below
     const { RedisService } = await import('../../src/infra/redis/redis.service.js')
     const { sendQueueName } = await import('../../src/services/send-queue.service.js')
-    const queue = new Queue(sendQueueName(running().sessionId), {
+    const queue: SendQueue = new Queue(sendQueueName(running().sessionId), {
       connection: running().app.get(RedisService).client
     })
     try {
-      return await queue.getJobCountByTypes('active', 'waiting', 'prioritized', 'delayed')
+      return await read(queue)
     } finally {
       await queue.close()
     }
+  }
+  // The jobs of the session that are not finished
+  const openJobs = (): Promise<number> =>
+    withQueue(queue => queue.getJobCountByTypes('active', 'waiting', 'prioritized', 'delayed'))
+  // The job of a message, as BullMQ recorded its end
+  const endedJob = (text: string): Promise<Job<SendJobData, SendJobResult> | undefined> =>
+    withQueue(async queue =>
+      (await queue.getJobs(['completed'])).find(
+        job => job.data.content.type === 'text' && job.data.content.body === text
+      )
+    )
+  const sendsLeftThisHour = async (): Promise<number> => {
+    const { SendPolicyService } = await import('../../src/services/send-policy.service.js')
+    const usage = await running().app.get(SendPolicyService).usage(running().sessionId)
+    return usage.buckets.perHour.available
   }
   const died = (): WaDisconnectedError => new WaDisconnectedError('sendMessage', true)
 
@@ -86,6 +105,16 @@ describe('the client crashes during a send (chaos)', () => {
 
       expect(answer.statusCode).toBe(502)
       expect(answer.json<{ error: { code: string } }>().error.code).toBe('UNKNOWN_OUTCOME')
+      // The job ended there, with the mark it was dispatched under, and not as a BullMQ failure
+      // that something could retry
+      const job = await endedJob(text)
+      expect(job?.finishedOn).toEqual(expect.any(Number))
+      expect(job?.failedReason).toBeFalsy()
+      expect(job?.data.dispatchedAt).toEqual(expect.any(Number))
+      expect(job?.returnvalue.outcome).toMatchObject({
+        ok: false,
+        error: { code: 'UNKNOWN_OUTCOME' }
+      })
       // The browser comes back and the queue goes on: a later message is the proof that the lane
       // moved past the crashed one, and nothing gave the crashed message a second try
       running().client().reconnect()
@@ -168,18 +197,61 @@ describe('the client crashes during a send (chaos)', () => {
       expect(deliveredOf(crashed)).toBe(0)
       expect(deliveredOf(behind)).toBe(1)
     }, 60_000)
+
+    it('rides out a `disconnected` session: the next client gets only the message behind', async () => {
+      const crashed = body('dropped')
+      const behind = body('waiting')
+      const old = running().client()
+      let die = (): void => undefined
+      const dying = new Promise<void>(resolve => (die = resolve))
+      old.script('sendMessage', async () => {
+        old.unscript('sendMessage')
+        await dying
+        throw died()
+      })
+      const sentBy = (client: FakeWhatsAppClient, text: string): number =>
+        client.callsOf('sendMessage').filter(call => JSON.stringify(call.args).includes(text))
+          .length
+
+      const first = running().send(crashed)
+      await eventually(() => sentBy(old, crashed) === 1, { what: 'the crashed send' })
+      const second = running().send(behind)
+      await eventually(async () => (await openJobs()) === 2, { what: 'the send queued behind' })
+      old.disconnect()
+      old.emit({ event: 'disconnected', data: { reason: 'NAVIGATION' } })
+      die()
+
+      expect((await first).statusCode).toBe(502)
+      // The session manager replaces the client; until that one is ready the message waits
+      await eventually(
+        () => running().client() !== old && running().client().callsOf('initialize').length > 0,
+        { what: 'the reconnect of the session', timeoutMs: 15_000 }
+      )
+      const next = running().client()
+      expect(sentBy(next, behind)).toBe(0)
+      expect(await openJobs()).toBe(1)
+      next.emit({ event: 'ready', data: {} })
+
+      expect((await second).statusCode).toBe(201)
+      expect(sentBy(old, behind)).toBe(0)
+      expect(sentBy(next, behind)).toBe(1)
+      expect(sentBy(next, crashed)).toBe(0)
+    }, 60_000)
   })
 
   describe('before the call', () => {
     it('tries again when the page was gone before the dispatch, and sends it once', async () => {
       const text = body('before')
       running().client().failNext('sendMessage', new WaDisconnectedError('sendMessage', false), 2)
+      const left = await sendsLeftThisHour()
 
       const answer = await running().send(text)
 
       expect(answer.statusCode).toBe(201)
       expect(dispatchesOf(text)).toBe(3)
       expect(deliveredOf(text)).toBe(1)
+      // Three tries, one message: the budgets were spent once (the bucket refills a little meanwhile)
+      expect(left - (await sendsLeftThisHour())).toBeLessThanOrEqual(1)
     }, 30_000)
 
     it('gives up with the real failure when the client does not come back in SEND_MAX_WAIT_MS', async () => {
@@ -190,7 +262,7 @@ describe('the client crashes during a send (chaos)', () => {
       const answer = await running().send(text)
 
       // The processor kept looking at the client until the budget ran out
-      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(2500)
+      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(9500)
       expect(dispatchesOf(text)).toBeGreaterThanOrEqual(2)
       expect(
         answer.json<{ error: { details?: { dispatched?: boolean } } }>().error.details

@@ -30,8 +30,18 @@ interface HoldSendsCommand {
 interface ReleaseSendsCommand {
   cmd: 'release-sends'
 }
+// How many times the client of the session was asked to send in this process
+interface SendCountCommand {
+  cmd: 'send-count'
+  sessionId: string
+}
 export type CommandBody =
-  EmitCommand | UnemittedCommand | HistoryCommand | HoldSendsCommand | ReleaseSendsCommand
+  | EmitCommand
+  | UnemittedCommand
+  | HistoryCommand
+  | HoldSendsCommand
+  | ReleaseSendsCommand
+  | SendCountCommand
 export type ChildCommand = CommandBody & { id: number }
 
 export type ChildMessage =
@@ -53,6 +63,10 @@ export interface Exit {
   // How long the process took from the signal to its exit, when a signal was sent
   tookMs: number | undefined
 }
+
+// A boot on a busy runner takes tens of seconds; nothing else the process reports is slower
+const SEEN_TIMEOUT_MS = 90_000
+const LOG_TAIL = 8_000
 
 const ENTRY = 'node_modules/.cache/chaos-gateway/tests/helpers/chaos-gateway-process.js'
 
@@ -184,16 +198,32 @@ export class GatewayProcess {
     return this.untilSeen('listening')
   }
 
-  // Rejects, with what the process wrote, when it exits before the message arrives
-  untilSeen(type: 'listening' | 'send-started'): Promise<void> {
-    return Promise.race([
-      this.received(type),
-      this.exited.then(exit => {
-        throw new Error(
-          `the gateway process exited (${String(exit.code ?? exit.signal)}) before "${type}":\n${this.output}`
+  // Rejects, with what the process wrote, when it exits before the message arrives or the message
+  // does not arrive in time: a wait with no end only says that the test ran out of time
+  async untilSeen(type: 'listening' | 'send-started'): Promise<void> {
+    let timer: NodeJS.Timeout | undefined
+    const late = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(
+          new Error(
+            `no "${type}" from the gateway process in ${SEEN_TIMEOUT_MS} ms:\n${this.output.slice(-LOG_TAIL)}`
+          )
         )
-      })
-    ])
+      }, SEEN_TIMEOUT_MS)
+    })
+    try {
+      await Promise.race([
+        this.received(type),
+        late,
+        this.exited.then(exit => {
+          throw new Error(
+            `the gateway process exited (${String(exit.code ?? exit.signal)}) before "${type}":\n${this.output}`
+          )
+        })
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   private received(type: string): Promise<void> {
@@ -239,11 +269,30 @@ export class GatewayProcess {
     if (created.status !== 201) throw new Error(`create session answered ${created.status}`)
     const started = await this.request('POST', `/v1/sessions/${sessionId}/start`)
     if (started.status !== 200) throw new Error(`start session answered ${started.status}`)
-    await this.command({ cmd: 'emit', sessionId, event: { event: 'ready', data: {} } })
+    // `start` answers before the client listens, and a `ready` emitted earlier is lost: the session
+    // would never be ready and its sends would wait for it
+    await this.emitWhenPresent(sessionId, { event: 'ready', data: {} })
+    await this.untilReady(sessionId)
     await this.request('PATCH', `/v1/sessions/${sessionId}`, {
       settings: { humanize: { enabled: false } }
     })
     return sessionId
+  }
+
+  // The session manager applies a `ready` after reading the account and writing the row; a send that
+  // gets there first is refused with SESSION_NOT_READY
+  async untilReady(sessionId: string): Promise<void> {
+    let status: unknown
+    await eventually(
+      async () => {
+        const answer = await this.request('GET', `/v1/sessions/${sessionId}`)
+        status = (answer.body as { status?: unknown } | undefined)?.status
+        return status === 'ready'
+      },
+      { what: `${sessionId} to be ready` }
+    ).catch((error: unknown) => {
+      throw new Error(`${sessionId} stayed ${String(status)}`, { cause: error })
+    })
   }
 
   send(

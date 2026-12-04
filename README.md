@@ -165,6 +165,7 @@ internal link is broken or when a guide is missing from this list.
 - [ADR 0023](docs/adr/0023-hold-events-whose-webhooks-cannot-be-read.md): an event whose webhooks cannot be read is held in Redis.
 - [ADR 0024](docs/adr/0024-hold-incoming-messages-the-policy-cannot-see.md): an incoming message the send policy cannot see is held in Redis
 - [ADR 0025](docs/adr/0025-bound-the-send-queue-in-bytes.md): the send queue is bounded in bytes and a job that ended keeps no file.
+- [ADR 0026](docs/adr/0026-spend-the-send-budgets-once-per-job.md): a send spends the budgets of the policy once, not once per try.
 
 ## Repository settings
 
