@@ -1,0 +1,33 @@
+# Reverse proxy of the production stack, for a Caddy that runs on the same server as
+# docker-compose.prod.yml (docs/deploy-vps.md). Caddy gets the certificate of the name by itself and
+# passes WebSocket upgrades (/socket.io) with no extra setting.
+#
+# Replace gateway.example.com with the real name in the copy on the server (/etc/caddy/Caddyfile), never
+# here: the repository is public.
+#
+# TRUST_PROXY_HOPS=1 goes with this file: Caddy does not believe an X-Forwarded-For sent by a client,
+# so the gateway reads the real address. A CDN or another proxy in front of Caddy changes both settings.
+#
+# Caddy logs every request it cannot forward (each backup stops the gateway for a while), with its headers
+# and its path: they carry the API keys and the token of an inbound hook, so both are deleted from the log.
+# An access log added later needs the same.
+
+{
+	log default {
+		format filter {
+			wrap json
+			fields {
+				request>headers delete
+				request>uri delete
+			}
+		}
+	}
+}
+
+gateway.example.com {
+	# Metrics are for a scraper on the server itself, at 127.0.0.1:3000/metrics
+	@metrics path /metrics /metrics/*
+	respond @metrics 404
+
+	reverse_proxy 127.0.0.1:3000
+}
