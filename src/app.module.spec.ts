@@ -12,11 +12,14 @@ import { AppModule } from './app.module.js'
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter.js'
 import { RequestIdInterceptor } from './common/interceptors/request-id.interceptor.js'
 import { TimeoutInterceptor } from './common/interceptors/timeout.interceptor.js'
+import { sha256Hex } from './common/lib/crypto.js'
+import { type OperationScope, KEY_SCOPES } from './common/principal.js'
 import { envSchema } from './config/env.schema.js'
-import type { ApiKey } from './database/models.js'
+import type { ApiKey, Webhook } from './database/models.js'
 import { PrismaService } from './database/prisma.service.js'
 import { type NewApiKey, ApiKeysRepository } from './database/repositories/api-keys.repository.js'
 import { SessionsRepository } from './database/repositories/sessions.repository.js'
+import { WebhooksRepository } from './database/repositories/webhooks.repository.js'
 import { createFastifyAdapter } from './infra/logger/fastify-adapter.js'
 import { MetricsService } from './infra/metrics/metrics.service.js'
 import { RedisService } from './infra/redis/redis.service.js'
@@ -360,6 +363,274 @@ describe('AppModule over HTTP', () => {
       }
       expect(paths['/v1/api-keys']?.get).not.toHaveProperty('security')
       expect(paths['/v1/system/info']?.get).not.toHaveProperty('security')
+    })
+  })
+
+  // The chain of guards, checked over the whole document: a route added tomorrow is covered without
+  // anyone remembering to write its test
+  describe('the authorization of every route', () => {
+    interface Route {
+      id: string
+      method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+      path: string
+      scope: OperationScope | undefined
+      isPublic: boolean
+      takesSessionOutsideThePath: boolean
+    }
+
+    const SESSION_FIELD = /^session_?(id)?s?$/i
+    const OWN = 'main'
+    const OTHER = 'sales'
+    let routes: Route[] = []
+    let address = 0
+
+    // Whether a JSON schema names a session anywhere, following its references
+    const namesSession = (
+      node: unknown,
+      schemas: Readonly<Record<string, unknown>>,
+      seen = new Set<string>()
+    ): boolean => {
+      if (typeof node !== 'object' || node === null) return false
+      return Object.entries(node as Record<string, unknown>).some(([key, value]) => {
+        if (key === '$ref' && typeof value === 'string') {
+          const name = value.slice(value.lastIndexOf('/') + 1)
+          if (seen.has(name)) return false
+          seen.add(name)
+          return namesSession(schemas[name], schemas, seen)
+        }
+        if (key === 'properties' && typeof value === 'object' && value !== null) {
+          if (Object.keys(value).some(property => SESSION_FIELD.test(property))) return true
+        }
+        return key !== 'example' && key !== 'examples' && namesSession(value, schemas, seen)
+      })
+    }
+
+    beforeAll(() => {
+      const document = buildOpenApiDocument(app, app.get(OperationRegistryService))
+      const schemas = document.components?.schemas ?? {}
+      // The routes of ProbeController belong to this spec, not to the gateway
+      const gatewayPaths = Object.entries(document.paths).filter(
+        ([path]) => !path.startsWith('/probe/')
+      )
+      routes = gatewayPaths.flatMap(([path, item]) =>
+        (['get', 'post', 'put', 'patch', 'delete'] as const).flatMap(method => {
+          const operation = item[method]
+          if (operation === undefined) return []
+          const query = (operation.parameters ?? []).some(
+            parameter =>
+              'in' in parameter && parameter.in !== 'path' && SESSION_FIELD.test(parameter.name)
+          )
+          return [
+            {
+              id: operation.operationId ?? '',
+              method: method.toUpperCase() as Route['method'], // reason: the five literals above
+              path,
+              scope: (operation as { 'x-scope'?: OperationScope })['x-scope'], // reason: an extension of ours
+              isPublic: operation.security?.length === 0,
+              takesSessionOutsideThePath: query || namesSession(operation.requestBody, schemas)
+            }
+          ]
+        })
+      )
+    })
+
+    // A key straight into the table, so no request is spent on creating it
+    const keyOf = (sessionId: string | null, scopes: readonly string[]): string => {
+      const raw = `wgk_${crypto.randomUUID().replaceAll('-', '')}`
+      void keys.create({
+        name: 'probe',
+        keyHash: sha256Hex(raw),
+        keyPrefix: raw.slice(0, 8),
+        sessionId,
+        scopes: [...scopes]
+      })
+      return raw
+    }
+
+    // Each request from an address of its own: the sweep is not what the rate limit is for
+    const send = (
+      method: Route['method'],
+      url: string,
+      key: string | undefined,
+      payload?: Record<string, unknown>
+    ) => {
+      address += 1
+      return app.inject({
+        method,
+        url,
+        remoteAddress: `10.9.${Math.floor(address / 250)}.${(address % 250) + 1}`,
+        ...(key !== undefined && { headers: { 'x-api-key': key } }),
+        ...(payload !== undefined && { payload })
+      })
+    }
+
+    const urlOf = (route: Route, sessionId: string): string =>
+      route.path.replace('{sessionId}', sessionId).replaceAll(/\{[^}]+\}/g, 'x')
+
+    const guarded = (): Route[] => routes.filter(route => !route.isPublic)
+
+    // The answers of a sweep that are not the expected refusal, so a failure names the routes
+    const unrefused = async (
+      swept: readonly Route[],
+      expected: { status: number; code: string },
+      request: (route: Route) => ReturnType<typeof send>
+    ): Promise<string[]> => {
+      const wrong: string[] = []
+      for (const route of swept) {
+        const response = await request(route)
+        const code = response.json<{ error?: { code?: string } }>().error?.code
+        if (response.statusCode !== expected.status || code !== expected.code) {
+          wrong.push(`${route.id}: ${response.statusCode} ${code ?? ''}`)
+        }
+      }
+      return wrong
+    }
+
+    it('leaves open only the probes, the scrape route and the inbound hooks', () => {
+      expect(
+        routes
+          .filter(route => route.isPublic)
+          .map(route => `${route.method} ${route.path}`)
+          .sort()
+      ).toEqual(['GET /health', 'GET /metrics', 'GET /ready', 'POST /v1/hooks/inbound/{token}'])
+    })
+
+    it('declares a scope on every other route, and never read on one that writes', () => {
+      expect(guarded().filter(route => route.scope === undefined)).toEqual([])
+      expect(guarded().filter(route => route.method !== 'GET' && route.scope === 'read')).toEqual(
+        []
+      )
+    })
+
+    // ApiKeyGuard isolates the sessions by that parameter name and no other
+    it('names the session of a path :sessionId', () => {
+      expect(
+        routes.filter(
+          route =>
+            route.path.startsWith('/v1/sessions/') &&
+            !route.path.startsWith('/v1/sessions/{sessionId}')
+        )
+      ).toEqual([])
+    })
+
+    it('refuses every one of them without a key', async () => {
+      const wrong = await unrefused(guarded(), { status: 401, code: 'UNAUTHORIZED' }, route =>
+        send(route.method, urlOf(route, OWN), undefined)
+      )
+
+      expect(wrong).toEqual([])
+    })
+
+    it('refuses every one of them to a key that holds every scope but its own', async () => {
+      const wrong = await unrefused(guarded(), { status: 403, code: 'INSUFFICIENT_SCOPE' }, route =>
+        send(
+          route.method,
+          urlOf(route, OWN),
+          keyOf(
+            OWN,
+            KEY_SCOPES.filter(scope => scope !== route.scope)
+          )
+        )
+      )
+
+      expect(wrong).toEqual([])
+    })
+
+    it('refuses a key of one session on every route of another', async () => {
+      const ofSessions = guarded().filter(
+        route => route.path.includes('{sessionId}') && route.scope !== 'admin'
+      )
+      const wrong = await unrefused(ofSessions, { status: 403, code: 'FORBIDDEN' }, route =>
+        send(route.method, urlOf(route, OTHER), keyOf(OWN, KEY_SCOPES))
+      )
+
+      expect(ofSessions.length).toBeGreaterThan(50)
+      expect(wrong).toEqual([])
+    })
+
+    // The other way into a session is the id of something that belongs to one. The webhooks are the
+    // only such resource outside the session paths; a new one fails the list and needs its sweep
+    it('refuses a key of one session on every route of a webhook of another', async () => {
+      const byResource = guarded().filter(
+        route =>
+          route.path.includes('{') && !route.path.includes('{sessionId}') && route.scope !== 'admin'
+      )
+      const find = jest.spyOn(app.get(WebhooksRepository, { strict: false }), 'findById')
+      find.mockResolvedValue({
+        id: '00000000-0000-4000-8000-000000000001',
+        sessionId: OTHER
+      } as Webhook) // reason: the check reads the session of the row and nothing else
+      try {
+        const wrong = await unrefused(byResource, { status: 403, code: 'FORBIDDEN' }, route =>
+          send(
+            route.method,
+            route.path.replaceAll(/\{[^}]+\}/g, '00000000-0000-4000-8000-000000000001'),
+            keyOf(OWN, KEY_SCOPES),
+            route.method === 'PATCH' ? { enabled: false } : undefined
+          )
+        )
+
+        expect(byResource.filter(route => !route.path.startsWith('/v1/webhooks/{id}'))).toEqual([])
+        expect(byResource.length).toBeGreaterThan(5)
+        expect(wrong).toEqual([])
+      } finally {
+        find.mockRestore()
+      }
+    })
+
+    // The guard reads the session from the path only: a route that takes it elsewhere has to check it
+    // itself, and gets its proof here
+    describe('that take a session outside the path', () => {
+      const foreignWebhook = {
+        id: '00000000-0000-4000-8000-000000000001',
+        sessionId: OTHER
+      } as Webhook // reason: the check reads the session of the row and nothing else
+      const ownWebhook = { ...foreignWebhook, sessionId: OWN }
+
+      const PROOFS: Readonly<Record<string, () => Promise<void>>> = {
+        // No session key reaches it at all
+        'apiKeys.create': () => {
+          expect(routes.find(route => route.id === 'apiKeys.create')?.scope).toBe('admin')
+          expect(KEY_SCOPES).not.toContain('admin')
+          return Promise.resolve()
+        },
+        'webhooks.create': async () => {
+          const body = { url: 'https://receiver.example.com/hooks' }
+          for (const payload of [{ ...body, sessionId: OTHER }, body]) {
+            const response = await send('POST', '/v1/webhooks', keyOf(OWN, KEY_SCOPES), payload)
+
+            expect(response.statusCode).toBe(403)
+          }
+        },
+        'webhooks.test': async () => {
+          const find = jest.spyOn(app.get(WebhooksRepository, { strict: false }), 'findById')
+          const url = `/v1/webhooks/${foreignWebhook.id}/test`
+          try {
+            find.mockResolvedValue(foreignWebhook)
+            const foreign = await send('POST', url, keyOf(OWN, KEY_SCOPES), { sessionId: OWN })
+            find.mockResolvedValue(ownWebhook)
+            const named = await send('POST', url, keyOf(OWN, KEY_SCOPES), { sessionId: OTHER })
+
+            expect(foreign.statusCode).toBe(403)
+            expect(named.statusCode).toBe(400)
+          } finally {
+            find.mockRestore()
+          }
+        }
+      }
+
+      it('are all listed with a proof of their own check', () => {
+        expect(
+          routes
+            .filter(route => route.takesSessionOutsideThePath)
+            .map(route => route.id)
+            .sort()
+        ).toEqual(Object.keys(PROOFS).sort())
+      })
+
+      it.each(Object.keys(PROOFS))('%s checks that the key reaches that session', async id => {
+        await PROOFS[id]?.()
+      })
     })
   })
 
