@@ -52,3 +52,4 @@ The other options and why each was not chosen.
 | [0020](0020-credentials-need-manage-and-are-never-replayed.md) | The QR and pairing code need `manage`, and a redacted credential is never replayed |
 | [0021](0021-private-webhook-targets-need-an-allowlist.md) | Private webhook targets are refused, and production reaches them only through an allowlist |
 | [0022](0022-watchdog-debounces-blocking-states.md) | The watchdog needs two reads before it fails a session |
+| [0023](0023-hold-events-whose-webhooks-cannot-be-read.md) | An event whose webhooks cannot be read is held in Redis |

@@ -10,6 +10,8 @@ import { applyServerTimeouts, setupHttp } from './infra/http/http-setup.js'
 import { STOP_SIGNALS, armHardExit } from './infra/process/hard-exit.js'
 import { GatewayIoAdapter } from './realtime/socket-io.adapter.js'
 import { DeliveryQueueService } from './services/delivery-queue.service.js'
+import { HeldEventQueueService } from './services/held-event-queue.service.js'
+import { HeldEventProcessor } from './services/held-event.processor.js'
 import { ReadinessService } from './services/readiness.service.js'
 import { SendQueueService } from './services/send-queue.service.js'
 import { WebhookDispatcherService } from './services/webhook-dispatcher.service.js'
@@ -32,7 +34,10 @@ function shutDownOnSignal(app: NestFastifyApplication): void {
         app.get(ReadinessService).beginShutdown()
         await app.get(EventPipelineService).flushAll()
         await app.get(SendQueueService).drain()
-        await app.get(WebhookDispatcherService).drain()
+        await Promise.all([
+          app.get(WebhookDispatcherService).drain(),
+          app.get(HeldEventProcessor).stop()
+        ])
         await app.close()
         process.exit(0)
       } catch (error: unknown) {
@@ -62,7 +67,11 @@ export async function serve(app: NestFastifyApplication): Promise<void> {
   await setupBullBoard(
     app,
     config,
-    mergeQueueSources(app.get(SendQueueService), app.get(DeliveryQueueService))
+    mergeQueueSources(
+      app.get(SendQueueService),
+      app.get(DeliveryQueueService),
+      app.get(HeldEventQueueService)
+    )
   )
   await app.listen(config.PORT, config.HOST)
 }

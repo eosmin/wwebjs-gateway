@@ -4,6 +4,8 @@ import { WhatsAppModule } from '../whatsapp/whatsapp.module.js'
 
 import { DeliveryQueueService } from './delivery-queue.service.js'
 import { DeliveryProcessor } from './delivery.processor.js'
+import { HeldEventQueueService } from './held-event-queue.service.js'
+import { HeldEventProcessor } from './held-event.processor.js'
 import { InboundHookService } from './inbound-hook.service.js'
 import { WebhookDeliveriesService } from './webhook-deliveries.service.js'
 import { WebhookDispatcherService } from './webhook-dispatcher.service.js'
@@ -21,8 +23,16 @@ import { WebhookService } from './webhook.service.js'
     WebhookDeliveriesService,
     WebhookMediaService,
     WebhookDispatcherService,
-    DeliveryProcessor
+    DeliveryProcessor,
+    HeldEventQueueService,
+    HeldEventProcessor
   ],
-  exports: [WebhookService, InboundHookService, DeliveryQueueService, WebhookDeliveriesService]
+  exports: [
+    WebhookService,
+    InboundHookService,
+    DeliveryQueueService,
+    WebhookDeliveriesService,
+    HeldEventQueueService
+  ]
 })
 export class WebhooksModule {}

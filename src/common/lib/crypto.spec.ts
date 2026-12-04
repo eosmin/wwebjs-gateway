@@ -5,7 +5,8 @@ import {
   keyedDigest,
   safeEqual,
   sha256Hex,
-  signWebhook
+  signWebhook,
+  stableUuid
 } from './crypto.js'
 
 describe('sha256Hex', () => {
@@ -86,5 +87,15 @@ describe('keyedDigest', () => {
     expect(digest('s', 'other', 'v')).not.toBe(base)
     expect(digest('s', 'p', 'other')).not.toBe(base)
     expect(base).not.toBe(sha256Hex('v'))
+  })
+})
+
+describe('stableUuid', () => {
+  it('gives the same uuid for the same value, and another for another', () => {
+    expect(stableUuid('a')).toBe(stableUuid('a'))
+    expect(stableUuid('a')).not.toBe(stableUuid('b'))
+    expect(stableUuid('a')).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+    )
   })
 })

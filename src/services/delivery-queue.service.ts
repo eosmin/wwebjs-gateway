@@ -81,6 +81,7 @@ const PAGE_SIZE = 500
 // The id of a job is `<deliveryId>_<random>`: BullMQ forbids ':' and integers in a custom id, and
 // neither a uuid nor '_' is either
 const JOB_ID_SEPARATOR = '_'
+const ONCE_ID = 'held'
 
 // The delivery a job id names; undefined for the id of a job queued before ids carried it
 const deliveryIdOf = (jobId: string): string | undefined => {
@@ -121,8 +122,13 @@ export class DeliveryQueueService implements OnModuleDestroy {
 
   // Every enqueue is a new job on purpose: a manual retry of a delivery whose last job is still
   // kept (a failed one stays a day) must not be swallowed as a duplicate of it. The id says whose job
-  // it is (see `jobStates`) and ends in a part that is new each time.
-  async enqueue(data: DeliveryJobData, options: { inlineMedia?: boolean } = {}): Promise<void> {
+  // it is (see `jobStates`) and ends in a part that is new each time. `once` is the exception, for
+  // the dispatcher of a held event: it repeats its run, and while the job of the run before is kept
+  // the delivery gets no second one.
+  async enqueue(
+    data: DeliveryJobData,
+    options: { inlineMedia?: boolean; once?: boolean } = {}
+  ): Promise<void> {
     // `deliveryIdOf` splits the id of the job at the first separator
     if (data.deliveryId === '' || /[_:]/.test(data.deliveryId)) {
       throw new Error('The delivery id cannot be used in the id of a job')
@@ -139,7 +145,7 @@ export class DeliveryQueueService implements OnModuleDestroy {
         ? INLINE_FAILED_KEPT_SECONDS
         : FAILED_KEPT_SECONDS
     const adding = this.open().add(DELIVER_JOB_NAME, data, {
-      jobId: `${data.deliveryId}${JOB_ID_SEPARATOR}${randomUUID()}`,
+      jobId: `${data.deliveryId}${JOB_ID_SEPARATOR}${options.once === true ? ONCE_ID : randomUUID()}`,
       attempts: this.config.WEBHOOK_MAX_ATTEMPTS,
       backoff: { type: 'exponential', delay: this.config.WEBHOOK_BACKOFF_MS },
       removeOnComplete: { age: credential ? CREDENTIAL_KEPT_SECONDS : COMPLETED_KEPT_SECONDS },
@@ -151,7 +157,9 @@ export class DeliveryQueueService implements OnModuleDestroy {
       if (!(error instanceof WhatsAppError)) throw error
       // The add cannot be cancelled and may still land: the caller is told it failed (the delivery is
       // marked failed), so a job that lands late is withdrawn, best effort, and never delivers behind it
-      void adding.then(job => job.remove()).catch(() => undefined)
+      // (not a `once` job: the repeat of the run would find it, and the removal would then take away
+      // the only job of the delivery)
+      if (options.once !== true) void adding.then(job => job.remove()).catch(() => undefined)
       throw new QueueUnconfirmedError({ cause: error })
     }
   }

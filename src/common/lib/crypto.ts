@@ -8,6 +8,13 @@ export function sha256Hex(value: string): string {
   return createHash('sha256').update(value).digest('hex')
 }
 
+// A uuid (version 8, RFC 9562) that is the same for the same value
+export function stableUuid(value: string): string {
+  const hex = sha256Hex(value)
+  const variant = ((Number.parseInt(hex.charAt(16), 16) & 0x3) | 0x8).toString(16)
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`
+}
+
 // A digest of `value` that cannot be guessed from a dictionary of likely values without `secret`.
 // The key is derived per purpose, so the same secret gives unrelated digests for unrelated uses.
 export function keyedDigest(secret: string, purpose: string, value: string): string {

@@ -121,7 +121,16 @@ describe('ops/prometheus-alerts.yml', () => {
   const KNOWN_VALUES: Record<string, ReadonlySet<string>> = {
     'gw_sessions.status': new Set(SESSION_STATUSES),
     'gw_send_total.result': new Set(['sent', ...Object.values(ErrorCode)]),
-    'gw_webhook_deliveries_total.result': new Set(['success', 'retry', 'failed', 'dropped']),
+    'gw_webhook_deliveries_total.result': new Set([
+      'success',
+      'retry',
+      'failed',
+      'dropped',
+      'unlogged',
+      'held',
+      'not_queued',
+      'swept'
+    ]),
     'gw_events_total.event': new Set(WA_EVENT_NAMES),
     'gw_logout_total.reason': new Set(
       (METRIC_DEFINITIONS.logouts.seed ?? []).map(labels => labels['reason'] ?? '')
