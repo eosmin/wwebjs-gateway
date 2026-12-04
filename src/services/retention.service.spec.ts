@@ -409,6 +409,187 @@ describe('RetentionService.sweepPending', () => {
     expect(deliveries.listStalePending).toHaveBeenCalledTimes(20)
   })
 
+  // A read of the queue costs time and memory that grow with it: a few rows to settle in each page of
+  // a long backlog must not cost one read a page, nor use up the reads of the run
+  it('gathers the rows in doubt of many pages into one read of the queue', async () => {
+    const waiting = Array.from({ length: 499 }, (_, index) => key(`w${index}`, 500))
+    const { service, queue, deliveries } = setup({
+      stale: [
+        ...Array.from({ length: 40 }, (_, page) => [...waiting, key(`lost${page}`, 400)]),
+        []
+      ],
+      states: Object.fromEntries(waiting.map(row => [row.id, 'live' as const]))
+    })
+
+    const result = await service.sweepPending(NOW)
+
+    expect(result).toEqual({ failed: 40, delivered: 0, alive: 19960 })
+    expect(deliveries.listStalePending).toHaveBeenCalledTimes(41)
+    // One for the first page, one for the 39 rows gathered after it
+    expect(queue.jobStates).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads the queue as soon as a page of rows in doubt is gathered, after listing them', async () => {
+    const waiting = Array.from({ length: 250 }, (_, index) => key(`w${index}`, 500))
+    const lost = (page: number) =>
+      Array.from({ length: 250 }, (_, index) => key(`l${page}-${index}`, 400))
+    const { service, queue, deliveries } = setup({
+      stale: [[...waiting, ...lost(0)], [...waiting, ...lost(1)], [...waiting, ...lost(2)], []],
+      states: Object.fromEntries(waiting.map(row => [row.id, 'live' as const]))
+    })
+
+    const result = await service.sweepPending(NOW)
+
+    expect(result).toEqual({ failed: 750, delivered: 0, alive: 750 })
+    expect(queue.jobStates).toHaveBeenCalledTimes(2)
+    // The second read comes after the third page was listed: it settles rows of the second and third
+    expect(queue.jobStates.mock.invocationCallOrder[1]).toBeGreaterThan(
+      deliveries.listStalePending.mock.invocationCallOrder[2] ?? Infinity
+    )
+  })
+
+  // A backlog longer than a run walks must not hide the rows behind it for as long as it lasts
+  describe('a backlog longer than one run walks', () => {
+    const waiting = Array.from({ length: 500 }, (_, index) => key(`w${index}`, 500))
+    const alive = Object.fromEntries(waiting.map(row => [row.id, 'live' as const]))
+    const from = (deliveries: ReturnType<typeof setup>['deliveries'], call: number): unknown =>
+      (deliveries.listStalePending.mock.calls[call] as unknown as [Date, number, unknown])[2]
+
+    it('is gone on with where the last run stopped', async () => {
+      const { service, deliveries } = setup({
+        stale: [...Array.from({ length: 200 }, () => waiting), [key('lost', 90)]],
+        states: alive
+      })
+      await service.sweepPending(NOW)
+
+      const next = await service.sweepPending(NOW)
+
+      expect(from(deliveries, 200)).toEqual(waiting[499])
+      expect(next.failed).toBe(1)
+    })
+
+    it('is gone on with after a run that spent all its reads of the queue', async () => {
+      const lost = Array.from({ length: 500 }, (_, index) => key(`a${index}`, 100))
+      const { service, deliveries } = setup({ stale: Array.from({ length: 21 }, () => lost) })
+      await service.sweepPending(NOW)
+
+      await service.sweepPending(NOW)
+
+      expect(from(deliveries, 20)).toEqual(lost[499])
+    })
+
+    it.each([
+      ['a short page', [waiting, [key('z', 90)]]],
+      ['an empty page', [waiting]]
+    ])('starts over once the end was reached, with %s', async (_label, stale) => {
+      const { service, deliveries } = setup({ stale, states: alive })
+      await service.sweepPending(NOW)
+      const calls = deliveries.listStalePending.mock.calls.length
+
+      await service.sweepPending(NOW)
+
+      expect(from(deliveries, calls)).toBeUndefined()
+    })
+
+    const list = (deliveries: ReturnType<typeof setup>['deliveries'], call: number) =>
+      deliveries.listStalePending.mock.calls[call] as unknown as [Date, number, unknown]
+    const later = new Date(NOW.getTime() + 10 * MINUTE)
+    const backlog = [...Array.from({ length: 200 }, () => waiting), [key('lost', 90)]]
+
+    // New rows must not keep a walk going for ever, away from the oldest ones
+    it('ends the walk at the rows that were stale when it began', async () => {
+      const { service, deliveries } = setup({ stale: backlog, states: alive })
+      await service.sweepPending(NOW)
+
+      await service.sweepPending(later)
+
+      expect(list(deliveries, 200)[0]).toEqual(new Date(NOW.getTime() - 2 * MINUTE))
+    })
+
+    it('begins the next walk at the oldest in the run that ends one, with what is stale by then', async () => {
+      const { service, deliveries, queue } = setup({
+        stale: [...backlog, [key('old', 600)]],
+        states: alive
+      })
+      await service.sweepPending(NOW)
+
+      const next = await service.sweepPending(later)
+
+      expect(list(deliveries, 201)).toEqual([
+        new Date(later.getTime() - 2 * MINUTE),
+        500,
+        undefined
+      ])
+      expect(next.failed).toBe(2)
+      // The rows gathered are settled before the oldest are listed again
+      expect(queue.jobStates.mock.invocationCallOrder[1]).toBeLessThan(
+        deliveries.listStalePending.mock.invocationCallOrder[201] ?? 0
+      )
+    })
+
+    it('tries the same position once more after a run that failed', async () => {
+      const { service, deliveries } = setup({ stale: backlog, states: alive })
+      await service.sweepPending(NOW)
+      deliveries.listStalePending.mockRejectedValueOnce(new Error('database down'))
+      await expect(service.sweepPending(NOW)).rejects.toThrow('database down')
+
+      await service.sweepPending(NOW)
+
+      expect(list(deliveries, 201)[2]).toEqual(waiting[499])
+    })
+
+    // Kept for good, a page that always fails would be where every run starts, and the older rows
+    // never seen
+    it('starts over after two runs that failed from one position', async () => {
+      const { service, deliveries } = setup({ stale: backlog, states: alive })
+      await service.sweepPending(NOW)
+      deliveries.listStalePending
+        .mockRejectedValueOnce(new Error('database down'))
+        .mockRejectedValueOnce(new Error('database down'))
+      await expect(service.sweepPending(NOW)).rejects.toThrow('database down')
+      await expect(service.sweepPending(NOW)).rejects.toThrow('database down')
+
+      await service.sweepPending(NOW)
+
+      expect(list(deliveries, 202)[2]).toBeUndefined()
+    })
+  })
+
+  it('settles the rows it had gathered when a later page cannot be listed', async () => {
+    const waiting = Array.from({ length: 499 }, (_, index) => key(`w${index}`, 500))
+    const { service, deliveries } = setup({
+      states: Object.fromEntries(waiting.map(row => [row.id, 'live' as const]))
+    })
+    deliveries.listStalePending
+      .mockResolvedValueOnce([...waiting, key('first', 400)])
+      .mockResolvedValueOnce([...waiting, key('second', 400)])
+      .mockRejectedValueOnce(new Error('query timeout'))
+
+    await expect(service.sweepPending(NOW)).rejects.toThrow('query timeout')
+
+    expect(deliveries.failUnqueued).toHaveBeenCalledWith('second', expect.any(String))
+  })
+
+  it('reports the failure of the listing when settling what it had gathered fails too', async () => {
+    const waiting = Array.from({ length: 499 }, (_, index) => key(`w${index}`, 500))
+    const { service, deliveries } = setup({
+      states: Object.fromEntries(waiting.map(row => [row.id, 'live' as const]))
+    })
+    const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined)
+    deliveries.listStalePending
+      .mockResolvedValueOnce([...waiting, key('first', 400)])
+      .mockResolvedValueOnce([...waiting, key('second', 400)])
+      .mockRejectedValueOnce(new Error('query timeout'))
+    deliveries.failUnqueued
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(new Error('database down'))
+
+    await expect(service.sweepPending(NOW)).rejects.toThrow('query timeout')
+
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('could not be settled'))
+    error.mockRestore()
+  })
+
   it('lets a failure of the database reach BullMQ, which keeps the run as failed', async () => {
     const { service, deliveries } = setup({ stale: [[key('d1', 90)]] })
     deliveries.failUnqueued.mockRejectedValueOnce(new Error('database down'))
