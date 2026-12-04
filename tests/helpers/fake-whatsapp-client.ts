@@ -469,4 +469,13 @@ export class FakeWhatsAppClientFactory {
   clientFor(sessionId: string): FakeWhatsAppClient | undefined {
     return this.clients.findLast(client => client.sessionId === sessionId)
   }
+
+  // That client while something can hear it. The session manager builds the client, opens the event
+  // pipeline, subscribes and only then calls `initialize`, and it stops listening before it destroys
+  // one: an event emitted outside of that is lost
+  listeningClient(sessionId: string): FakeWhatsAppClient | undefined {
+    const client = this.clientFor(sessionId)
+    if (client === undefined || client.callsOf('destroy').length > 0) return undefined
+    return client.callsOf('initialize').length > 0 ? client : undefined
+  }
 }

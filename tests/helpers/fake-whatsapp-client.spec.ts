@@ -417,3 +417,31 @@ describe('FakeWhatsAppClientFactory', () => {
     expect(new FakeWhatsAppClient()).toMatchObject({ sessionId: 'fake-session', options: {} })
   })
 })
+
+// The session manager builds the client, opens the event pipeline, subscribes and only then calls
+// `initialize`: an event a test emits before that is lost, and the session never leaves `starting`
+describe('FakeWhatsAppClientFactory.listeningClient', () => {
+  it('gives no client until the newest one of the session was told to initialize', async () => {
+    const factory = new FakeWhatsAppClientFactory()
+    expect(factory.listeningClient('s1')).toBeUndefined()
+    const first = factory.create('s1', {}) as FakeWhatsAppClient
+    expect(factory.listeningClient('s1')).toBeUndefined()
+
+    await first.initialize()
+    expect(factory.listeningClient('s1')).toBe(first)
+
+    factory.create('s1', {})
+    expect(factory.listeningClient('s1')).toBeUndefined()
+  })
+
+  // A session that drops destroys its client and stops listening to it, before it builds the next
+  it('gives no client that was destroyed', async () => {
+    const factory = new FakeWhatsAppClientFactory()
+    const client = factory.create('s1', {}) as FakeWhatsAppClient
+    await client.initialize()
+
+    await client.destroy()
+
+    expect(factory.listeningClient('s1')).toBeUndefined()
+  })
+})
