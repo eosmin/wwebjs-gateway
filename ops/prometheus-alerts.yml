@@ -263,6 +263,21 @@ groups:
             Check the consumer endpoint and its answer codes in GET /v1/webhooks/:id/deliveries, fix it, and
             send again what failed with POST /v1/webhooks/:id/deliveries/retry-failed.
 
+      - alert: GatewayWebhookPaused
+        expr: increase(gw_webhook_pauses_total[15m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: A webhook is paused because its deliveries keep failing
+          description: >-
+            WEBHOOK_BREAKER_THRESHOLD attempts in a row failed, or the try after a pause failed too. The
+            deliveries of that webhook wait in the queue; the old ones go to its dead letters.
+          action: >-
+            Find the webhook in the warning of the log or by `paused` in GET /v1/webhooks, fix the consumer,
+            end the pause with POST /v1/webhooks/:id/resume or a test ping, and then send the dead letters
+            again with POST /v1/webhooks/:id/deliveries/retry-failed.
+
       - alert: GatewayWebhookEventsLost
         expr: increase(gw_webhook_deliveries_total{result="not_queued"}[15m]) > 0
         for: 0m

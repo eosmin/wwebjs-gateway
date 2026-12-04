@@ -23343,6 +23343,7 @@
                   "mediaMode": "reference",
                   "includeRaw": null,
                   "createdAt": "2026-01-01T00:00:00.000Z",
+                  "paused": null,
                   "secret": "whsec_EXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLE00"
                 }
               }
@@ -23461,7 +23462,8 @@
                       "enabled": true,
                       "mediaMode": "reference",
                       "includeRaw": null,
-                      "createdAt": "2026-01-01T00:00:00.000Z"
+                      "createdAt": "2026-01-01T00:00:00.000Z",
+                      "paused": null
                     }
                   ]
                 }
@@ -23563,7 +23565,8 @@
                   "enabled": true,
                   "mediaMode": "reference",
                   "includeRaw": null,
-                  "createdAt": "2026-01-01T00:00:00.000Z"
+                  "createdAt": "2026-01-01T00:00:00.000Z",
+                  "paused": null
                 }
               }
             }
@@ -23694,7 +23697,8 @@
                   "enabled": false,
                   "mediaMode": "reference",
                   "includeRaw": null,
-                  "createdAt": "2026-01-01T00:00:00.000Z"
+                  "createdAt": "2026-01-01T00:00:00.000Z",
+                  "paused": null
                 }
               }
             }
@@ -23887,6 +23891,127 @@
         "x-gateway": true
       }
     },
+    "/v1/webhooks/{id}/resume": {
+      "post": {
+        "operationId": "webhooks.resume",
+        "parameters": [
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "description": "Id of the webhook",
+            "schema": {
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookDto_Output"
+                },
+                "example": {
+                  "id": "7f0c3f4e-2b1a-4c55-9a52-0c1c3f6f2d10",
+                  "sessionId": "main",
+                  "url": "https://bot.example.com/hooks/whatsapp",
+                  "events": [
+                    "message",
+                    "message_batch"
+                  ],
+                  "enabled": true,
+                  "mediaMode": "reference",
+                  "includeRaw": null,
+                  "createdAt": "2026-01-01T00:00:00.000Z",
+                  "paused": null
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "**VALIDATION_ERROR**: The request does not match the schema of the operation; details holds the issues.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "**UNAUTHORIZED**: The API key is missing or invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "**FORBIDDEN**: The API key is not allowed to use this session.\n\n**INSUFFICIENT_SCOPE**: The API key lacks the permission scope the operation requires.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "**NOT_FOUND**: The route or the resource does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "**RATE_LIMITED**: The API key or the client address sent more than RATE_LIMIT_MAX requests in a minute; wait the seconds in the Retry-After header.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the request is repeated.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "**SHUTTING_DOWN**: The gateway is stopping and takes no new work; nothing was done (`details.queued` is false). Wait the seconds in the Retry-After header and repeat the request, which the next process serves; the same Idempotency-Key is safe. Only /health, /ready and /metrics are still answered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Resume a paused webhook",
+        "description": "Ends the pause of the circuit breaker (`paused` in the webhook) and starts its count of failures again. The deliveries it held are tried as their waits end, within about `WEBHOOK_BREAKER_COOLDOWN_MS` and a quarter. The ones already in the dead letters are not queued again: use `retry-failed` for those. A webhook that is not paused is left as it is.",
+        "x-scope": "webhooks",
+        "x-wwebjs": [],
+        "x-gateway": true
+      }
+    },
     "/v1/webhooks/{id}/rotate-secret": {
       "post": {
         "operationId": "webhooks.rotateSecret",
@@ -23923,6 +24048,7 @@
                   "mediaMode": "reference",
                   "includeRaw": null,
                   "createdAt": "2026-01-01T00:00:00.000Z",
+                  "paused": null,
                   "secret": "whsec_EXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLE00"
                 }
               }
@@ -40162,6 +40288,41 @@
             "format": "date-time",
             "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
           },
+          "paused": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "since": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                  },
+                  "consecutiveFailures": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "nextAttemptAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                    "description": "From then on, the next delivery that comes up tries the webhook"
+                  }
+                },
+                "required": [
+                  "since",
+                  "consecutiveFailures",
+                  "nextAttemptAt"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set while the circuit breaker holds the deliveries of the webhook (docs/webhooks.md); null otherwise"
+          },
           "secret": {
             "type": "string",
             "description": "Signs the deliveries; shown here and on rotation, never again"
@@ -40176,6 +40337,7 @@
           "mediaMode",
           "includeRaw",
           "createdAt",
+          "paused",
           "secret"
         ],
         "additionalProperties": false
@@ -40236,6 +40398,41 @@
                   "type": "string",
                   "format": "date-time",
                   "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                },
+                "paused": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "since": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                        },
+                        "consecutiveFailures": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "nextAttemptAt": {
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                          "description": "From then on, the next delivery that comes up tries the webhook"
+                        }
+                      },
+                      "required": [
+                        "since",
+                        "consecutiveFailures",
+                        "nextAttemptAt"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Set while the circuit breaker holds the deliveries of the webhook (docs/webhooks.md); null otherwise"
                 }
               },
               "required": [
@@ -40246,7 +40443,8 @@
                 "enabled",
                 "mediaMode",
                 "includeRaw",
-                "createdAt"
+                "createdAt",
+                "paused"
               ],
               "additionalProperties": false
             }
@@ -40308,6 +40506,41 @@
             "type": "string",
             "format": "date-time",
             "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+          },
+          "paused": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "since": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+                  },
+                  "consecutiveFailures": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "nextAttemptAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                    "description": "From then on, the next delivery that comes up tries the webhook"
+                  }
+                },
+                "required": [
+                  "since",
+                  "consecutiveFailures",
+                  "nextAttemptAt"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set while the circuit breaker holds the deliveries of the webhook (docs/webhooks.md); null otherwise"
           }
         },
         "required": [
@@ -40318,7 +40551,8 @@
           "enabled",
           "mediaMode",
           "includeRaw",
-          "createdAt"
+          "createdAt",
+          "paused"
         ],
         "additionalProperties": false
       },
