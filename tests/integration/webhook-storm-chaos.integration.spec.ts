@@ -45,6 +45,8 @@ describe('a storm of failing webhook consumers (chaos)', () => {
       {
         WEBHOOK_PRIVATE_HOST_ALLOWLIST: LOOPBACK,
         WEBHOOK_MAX_ATTEMPTS: String(MAX_ATTEMPTS),
+        // This suite is about attempts that run out; the pause is webhook-breaker-chaos
+        WEBHOOK_BREAKER_THRESHOLD: '0',
         WEBHOOK_BACKOFF_MS: '20',
         WEBHOOK_TIMEOUT_MS: String(TIMEOUT_MS),
         WEBHOOK_WORKER_CONCURRENCY: '4',

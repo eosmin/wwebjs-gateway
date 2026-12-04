@@ -20,8 +20,10 @@ import type {
   WebhookDto
 } from '../types/webhooks.dto.js'
 
+import { WebhookBreaker, type WebhookPause } from './webhook-breaker.js'
+
 // The secret is not part of the DTO: it leaves the gateway on creation and rotation only
-export function toWebhookDto(row: Webhook): WebhookDto {
+export function toWebhookDto(row: Webhook, paused: WebhookPause | null = null): WebhookDto {
   return {
     id: row.id,
     sessionId: row.sessionId,
@@ -30,7 +32,8 @@ export function toWebhookDto(row: Webhook): WebhookDto {
     enabled: row.enabled,
     mediaMode: row.mediaMode,
     includeRaw: row.includeRaw,
-    createdAt: row.createdAt.toISOString()
+    createdAt: row.createdAt.toISOString(),
+    paused
   }
 }
 
@@ -67,15 +70,21 @@ export class WebhookService {
   constructor(
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(WebhooksRepository) private readonly webhooks: WebhooksRepository,
-    @Inject(SessionsRepository) private readonly sessions: SessionsRepository
+    @Inject(SessionsRepository) private readonly sessions: SessionsRepository,
+    @Inject(WebhookBreaker) private readonly breaker: WebhookBreaker
   ) {}
 
+  // The webhook as the API shows it, with the pause the breaker holds it in
+  describe(row: Webhook): WebhookDto {
+    return toWebhookDto(row, this.breaker.pauseOf(row.id))
+  }
+
   async list(sessionId?: string): Promise<WebhookDto[]> {
-    return (await this.webhooks.list(sessionId)).map(toWebhookDto)
+    return (await this.webhooks.list(sessionId)).map(row => this.describe(row))
   }
 
   async get(id: string): Promise<WebhookDto> {
-    return toWebhookDto(await this.require(id))
+    return this.describe(await this.require(id))
   }
 
   // The row the delivery code needs, with the secret
@@ -138,7 +147,9 @@ export class WebhookService {
       ...patch,
       events: patch.events && normalizeEvents(patch.events)
     })
-    return toWebhookDto(row)
+    // What was counted belongs to the webhook as it was
+    this.breaker.reset(id)
+    return this.describe(row)
   }
 
   // Applies a change after the check of the QR and pairing code events, which decides on what the
@@ -189,12 +200,21 @@ export class WebhookService {
     const secret = generateWebhookSecret()
     // The secret signs what the receiver of the QR code trusts: whoever holds it can forge it
     const row = await this.changeChecked(principal, id, undefined, { secret })
-    return { ...toWebhookDto(row), secret }
+    this.breaker.reset(id)
+    return { ...this.describe(row), secret }
   }
 
   async delete(id: string): Promise<void> {
     const deleted = await this.write(() => this.webhooks.delete(id))
     if (!deleted) throw webhookNotFound(id)
+    this.breaker.reset(id)
+  }
+
+  // Ends the pause of the breaker: the held deliveries are tried as their waits end
+  async resume(id: string): Promise<WebhookDto> {
+    const row = await this.require(id)
+    this.breaker.reset(id)
+    return this.describe(row)
   }
 
   // The enabled webhooks that want `event` from `sessionId`: its own and those of every session

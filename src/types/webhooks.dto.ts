@@ -71,7 +71,20 @@ const webhookShape = {
   createdAt: isoDate
 }
 
-export const Webhook = z.object(webhookShape)
+const paused = z
+  .object({
+    since: isoDate,
+    consecutiveFailures: z.number().int(),
+    nextAttemptAt: isoDate.describe(
+      'From then on, the next delivery that comes up tries the webhook'
+    )
+  })
+  .nullable()
+  .describe(
+    'Set while the circuit breaker holds the deliveries of the webhook (docs/webhooks.md); null otherwise'
+  )
+
+export const Webhook = z.object({ ...webhookShape, paused })
 export class WebhookDto extends createZodDto(Webhook) {}
 
 export const WebhookList = z.object({ webhooks: z.array(Webhook) })
@@ -79,6 +92,7 @@ export class WebhookListDto extends createZodDto(WebhookList) {}
 
 export const CreatedWebhook = z.object({
   ...webhookShape,
+  paused,
   secret: z.string().describe('Signs the deliveries; shown here and on rotation, never again')
 })
 export class CreatedWebhookDto extends createZodDto(CreatedWebhook) {}

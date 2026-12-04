@@ -11,6 +11,7 @@ import type { EventEnvelope } from '../types/events.js'
 
 import { EventBusService } from './event-bus.service.js'
 import { EventPipelineService, type IncomingPolicyHook } from './event-pipeline.service.js'
+import { SessionEventPipeline } from './event-pipeline.session.js'
 
 const SESSION = 'support-line'
 const NOW = new Date('2026-10-27T12:00:00.000Z')
@@ -139,6 +140,21 @@ describe('EventPipelineService', () => {
       await service.flushAll()
 
       expect(published).toMatchObject([{ event: 'message', sessionId: SESSION, seq: 1 }])
+    })
+
+    // Only the kind of what was thrown: a message could hold data of a chat
+    it('says the kind of a flush that failed with something that is not an error', async () => {
+      const { service } = build()
+      await service.open(SESSION, new FakeWhatsAppClient(SESSION), { orderingEnabled: true })
+      jest
+        .spyOn(SessionEventPipeline.prototype, 'flush')
+        .mockRejectedValueOnce('5215500000001@c.us')
+
+      await service.flushAll()
+
+      expect(errorLog).toHaveBeenCalledWith(
+        `Flushing the order buffers failed (session ${SESSION}): string`
+      )
     })
 
     it('publishes no incoming message once it flushed', async () => {
@@ -394,6 +410,22 @@ describe('EventPipelineService', () => {
 
     expect(hook).not.toHaveBeenCalled()
     expect(messages.markPolicyHandled).not.toHaveBeenCalled()
+  })
+
+  // Whoever removes its registration late must not take away the one that replaced it
+  it('keeps a newer policy when an older one is removed', async () => {
+    const { service } = build()
+    const hook = jest.fn((_s: string, _c: string, _t: string) => Promise.resolve(false))
+    const removeOlder = service.setIncomingPolicy(policyOf(() => Promise.resolve(false)))
+    service.setIncomingPolicy(policyOf(hook))
+    removeOlder()
+    const client = new FakeWhatsAppClient(SESSION)
+
+    await service.open(SESSION, client, { orderingEnabled: true })
+    client.emit({ event: 'message', data: buildMessageDto({ id: 'a', fromMe: false }) })
+    await flush()
+
+    expect(hook).toHaveBeenCalledTimes(1)
   })
 
   it('keeps a single pipeline when a session is opened twice at the same time', async () => {

@@ -131,7 +131,7 @@ those of the operation in [`openapi.json`](openapi.json).
 
 ## REST only
 
-41 operations have no socket command, each for a reason:
+42 operations have no socket command, each for a reason:
 
 | Operation | REST | Reason |
 | --- | --- | --- |
@@ -171,6 +171,7 @@ those of the operation in [`openapi.json`](openapi.json).
 | `webhooks.get` | `GET /v1/webhooks/{id}` | configuration: webhooks and inbound hooks carry secrets and are managed over REST |
 | `webhooks.list` | `GET /v1/webhooks` | configuration: webhooks and inbound hooks carry secrets and are managed over REST |
 | `webhooks.listDeliveries` | `GET /v1/webhooks/{id}/deliveries` | configuration: webhooks and inbound hooks carry secrets and are managed over REST |
+| `webhooks.resume` | `POST /v1/webhooks/{id}/resume` | configuration: webhooks and inbound hooks carry secrets and are managed over REST |
 | `webhooks.retryDelivery` | `POST /v1/webhooks/{id}/deliveries/{deliveryId}/retry` | configuration: webhooks and inbound hooks carry secrets and are managed over REST |
 | `webhooks.retryFailed` | `POST /v1/webhooks/{id}/deliveries/retry-failed` | configuration: webhooks and inbound hooks carry secrets and are managed over REST |
 | `webhooks.rotateSecret` | `POST /v1/webhooks/{id}/rotate-secret` | configuration: webhooks and inbound hooks carry secrets and are managed over REST |

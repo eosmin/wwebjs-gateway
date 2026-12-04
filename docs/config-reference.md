@@ -114,6 +114,9 @@ Every environment variable the gateway reads. `.env.example` declares the same s
 | `WEBHOOK_BACKOFF_MS` | integer, 1 or more | no | `5000` | Milliseconds before the first webhook retry; later retries back off exponentially |
 | `WEBHOOK_WORKER_CONCURRENCY` | integer, 1 or more | no | `10` | Webhook deliveries in parallel |
 | `WEBHOOK_MAX_CONCURRENT_PER_WEBHOOK` | integer, 1 or more | no | `4` | Deliveries of one webhook in flight at once; the next waits a moment in the queue. Keeps a receiver that never answers from taking every slot of WEBHOOK_WORKER_CONCURRENCY. Set it below that value, or it limits nothing |
+| `WEBHOOK_BREAKER_THRESHOLD` | integer, 0 or more | no | `20` | Failed delivery attempts in a row that pause a webhook: its deliveries then wait in the queue, without spending attempts, and one of them tries the webhook every WEBHOOK_BREAKER_COOLDOWN_MS. A success, a successful ping, POST /v1/webhooks/:id/resume or a change of the webhook ends the pause. 0 never pauses |
+| `WEBHOOK_BREAKER_COOLDOWN_MS` | integer, 1000 to 3600000 | no | `60000` | Milliseconds between two tries of a paused webhook |
+| `WEBHOOK_BREAKER_MAX_HOLD_MS` | integer, 1000 to 86400000 | no | `3600000` | Milliseconds after it was queued that a delivery of a paused webhook stays in the queue; past it, it goes to the dead letters, where a retry sends it, so a webhook that stays down cannot fill Redis |
 | `WEBHOOK_INLINE_MEDIA_MAX_BYTES` | integer, 0 or more | no | `5242880` | Largest media in bytes a webhook carries inline; larger media goes by URL |
 | `WEBHOOK_PRIVATE_HOST_ALLOWLIST` | string | no |  | Comma-separated hosts exempt from the private-address check of webhook URLs; a range wider than /8 (IPv4) or /7 (IPv6) is refused in production |
 | `ALLOW_PRIVATE_WEBHOOK_TARGETS` | `true`, `false` | no | `false` | Allow webhook URLs that resolve to private addresses; development only, refused in production |

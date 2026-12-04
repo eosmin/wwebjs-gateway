@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 
 import { Logger } from '@nestjs/common'
 import { Job, Queue, Worker } from 'bullmq'
+import type { ChainableCommander } from 'ioredis'
 
 import { REAL_ENV, TEST_ENV } from '../../tests/helpers/env.js'
 import { buildMessageDto, FakeWhatsAppClient } from '../../tests/helpers/fake-whatsapp-client.js'
@@ -19,6 +20,7 @@ import type { WatchdogService } from '../whatsapp/watchdog.service.js'
 
 import type { SendIntent, SendPolicyService } from './send-policy.service.js'
 import type { NewSendJob, SendJobData } from './send-queue.job.js'
+import { SendJobProcessor } from './send-queue.processor.js'
 import { SendQueueService, sendQueueName } from './send-queue.service.js'
 
 const redisUrl = REAL_ENV.REDIS_URL
@@ -65,6 +67,8 @@ describe('send queue (integration)', () => {
     deleteBySession: jest.Mock<Promise<number>>
   }
   const open: { service: SendQueueService; redis: RedisService }[] = []
+  // What each service told the memory guard to ask
+  const busyChecks: ((id: string) => boolean)[] = []
 
   const config = (env: Record<string, string> = {}): ReturnType<typeof parseEnv> =>
     parseEnv({
@@ -111,6 +115,7 @@ describe('send queue (integration)', () => {
         return Promise.resolve()
       }
     } as unknown as EventPipelineService
+    const metrics = brokenMetrics(onMetric)
     const service = new SendQueueService(
       settings,
       redis,
@@ -118,13 +123,25 @@ describe('send queue (integration)', () => {
       rows,
       policy as unknown as SendPolicyService,
       pipeline,
-      brokenMetrics(onMetric),
-      { addBusyCheck: jest.fn() } as unknown as WatchdogService,
+      metrics,
+      {
+        addBusyCheck: (check: (id: string) => boolean) => {
+          busyChecks.push(check)
+        }
+      } as unknown as WatchdogService,
       idempotency as unknown as IdempotencyRepository
     )
+    metricsOf.set(service, metrics)
     open.push({ service, redis })
     await service.onModuleInit()
     return service
+  }
+
+  const metricsOf = new WeakMap<SendQueueService, MetricsService>()
+
+  const depthOf = async (service: SendQueueService): Promise<number | undefined> => {
+    const gauge = await metricsOf.get(service)?.metrics.sendQueueDepth.get()
+    return gauge?.values.find(value => value.labels['session'] === sessionId)?.value
   }
 
   // The metrics of the service booted last
@@ -168,6 +185,12 @@ describe('send queue (integration)', () => {
       await redis.onApplicationShutdown()
     }
   }
+
+  const dataOf = (jobId: string): Promise<SendJobData | undefined> =>
+    withQueue(sessionId, async queue => {
+      const job = await queue.getJob(jobId)
+      return job?.data as SendJobData | undefined // reason: the only data of these queues
+    })
 
   const stateOf = (id: string, jobId: string): Promise<string> =>
     withQueue(id, queue => queue.getJobState(jobId))
@@ -242,10 +265,12 @@ describe('send queue (integration)', () => {
       rule: 'session_per_minute'
     })
     await service.submit(text('primero'))
-    await service.submit(text('segundo'))
+    // Of another chat: nothing but the wait in the lane keeps it behind the delayed one
+    await service.submit(text('segundo', { chatId: '5215500000009@c.us' }))
 
     await until(() => sentBodies().length === 2)
     expect(sentBodies()).toEqual(['primero', 'segundo'])
+    expect(policy.admit).toHaveBeenCalledTimes(3)
   })
 
   describe('a cold send held by the policy', () => {
@@ -1822,5 +1847,422 @@ describe('send queue (integration)', () => {
       })
       await expect(service.submit(text('y'))).resolves.toMatchObject({})
     })
+  })
+
+  // Jobs the worker of the service never takes: the boot has not loaded the sessions
+  const bootIdle = (env: Record<string, string> = {}): Promise<SendQueueService> => {
+    whenLoaded = () => new Promise<void>(() => undefined)
+    return boot(env)
+  }
+
+  // Takes the jobs of the session with a worker of its own, as another process would
+  const takeWith = (
+    jobId: string,
+    handler: () => Promise<unknown>,
+    ended: 'completed' | 'failed'
+  ): Promise<void> =>
+    withQueue(sessionId, async queue => {
+      const redis = new RedisService(config())
+      const worker = new Worker(sendQueueName(sessionId), handler, { connection: redis.client })
+      try {
+        await until(async () => (await queue.getJobState(jobId)) === ended)
+      } finally {
+        await worker.close()
+        await redis.onApplicationShutdown()
+      }
+    })
+
+  describe('what the status of a job says when the queue itself ended it', () => {
+    it.each([
+      ['may have been sent', { dispatchedAt: 1 }, 'UNKNOWN_OUTCOME'],
+      ['never reached WhatsApp', {}, 'INTERNAL']
+    ])('says that a failed job %s', async (_name, mark, code) => {
+      const service = await bootIdle()
+      const { jobId } = await service.submit(text('roto'))
+      await withQueue(sessionId, async queue => {
+        const job = await queue.getJob(jobId)
+        await job?.updateData({ ...(job.data as SendJobData), ...mark })
+      })
+      await takeWith(jobId, () => Promise.reject(new Error('boom')), 'failed')
+
+      await expect(service.status(sessionId, jobId)).resolves.toMatchObject({
+        status: 'failed',
+        error: { code }
+      })
+    })
+
+    it('answers 404 for a job that completed without keeping an outcome', async () => {
+      const service = await bootIdle()
+      const { jobId } = await service.submit(text('mudo'))
+      await takeWith(jobId, () => Promise.resolve({}), 'completed')
+
+      await expect(service.status(sessionId, jobId)).rejects.toBeInstanceOf(NotFoundError)
+    })
+
+    it('answers 503 for a read Redis does not answer, and passes on any other failure', async () => {
+      const service = await boot({ SEND_ENQUEUE_TIMEOUT_MS: '200' })
+      const read = jest.spyOn(Queue.prototype, 'getJobState')
+      try {
+        read.mockImplementationOnce(() => new Promise(() => undefined))
+        await expect(service.status(sessionId, randomUUID())).rejects.toMatchObject({
+          code: 'QUEUE_UNAVAILABLE'
+        })
+        read.mockRejectedValueOnce(new Error('WRONGTYPE'))
+        await expect(service.status(sessionId, randomUUID())).rejects.toThrow('WRONGTYPE')
+      } finally {
+        read.mockRestore()
+      }
+    })
+  })
+
+  describe('an add Redis does not answer well', () => {
+    it('passes on a failure of the add that is neither a timeout nor lack of memory', async () => {
+      const service = await boot()
+      const add = jest.spyOn(Queue.prototype, 'add').mockRejectedValueOnce(new Error('WRONGTYPE'))
+      try {
+        await expect(service.submit(text('x'))).rejects.toThrow('WRONGTYPE')
+      } finally {
+        add.mockRestore()
+      }
+    })
+
+    it('withdraws the job of a send without a key when its add lands late', async () => {
+      const service = await bootIdle({ SEND_ENQUEUE_TIMEOUT_MS: '200' })
+      const original = Reflect.get(Queue.prototype, 'add') as Queue['add'] // reason: called on its queue below
+      let land: () => void = () => undefined
+      const add = jest.spyOn(Queue.prototype, 'add').mockImplementationOnce(function (
+        this: Queue,
+        ...args: Parameters<Queue['add']>
+      ) {
+        return new Promise<void>(resolve => (land = resolve)).then(() => original.apply(this, args))
+      })
+      try {
+        await expect(service.submit(text('tarde'))).rejects.toMatchObject({
+          code: 'QUEUE_UNAVAILABLE',
+          nothingQueued: false
+        })
+        const removed = jest.spyOn(Queue.prototype, 'remove')
+        land()
+        await until(() => removed.mock.results.length > 0)
+        await expect(removed.mock.results[0]?.value).resolves.toBe(1)
+        await expect(withQueue(sessionId, queue => queue.getJobCounts('waiting'))).resolves.toEqual(
+          {
+            waiting: 0
+          }
+        )
+        removed.mockRestore()
+      } finally {
+        add.mockRestore()
+      }
+    })
+  })
+
+  describe('the reading of what a queue holds', () => {
+    const answering = (results: [Error | null, unknown][] | null) => {
+      const client = open[0]?.redis.client
+      if (client === undefined) throw new Error('no service')
+      const fake = { hstrlen: () => fake, exec: () => Promise.resolve(results) }
+      return jest.spyOn(client, 'pipeline').mockReturnValue(
+        fake as unknown as ReturnType<typeof client.pipeline> // reason: only the two calls made
+      )
+    }
+
+    it('refuses a send when the size of a job cannot be read', async () => {
+      const service = await bootIdle()
+      await service.submit(text('uno'))
+      const reading = answering([[new Error('WRONGTYPE'), null]])
+      try {
+        await expect(service.ensureRoom(sessionId)).rejects.toMatchObject({
+          code: 'QUEUE_UNAVAILABLE'
+        })
+      } finally {
+        reading.mockRestore()
+      }
+    })
+
+    it('counts no bytes when Redis answers nothing at all', async () => {
+      const service = await bootIdle()
+      await service.submit(text('uno'))
+      const reading = answering(null)
+      try {
+        await expect(service.ensureRoom(sessionId)).resolves.toBeUndefined()
+      } finally {
+        reading.mockRestore()
+      }
+    })
+
+    it('takes a count Redis leaves out as none for the depth gauge', async () => {
+      const counts = jest.spyOn(Queue.prototype, 'getJobCounts').mockResolvedValue({})
+      try {
+        const service = await boot()
+        await service.submit(text('x'), { waitMs: 3000 })
+        await until(() => counts.mock.calls.length > 1)
+        expect(sentBodies()).toEqual(['x'])
+        await expect(depthOf(service)).resolves.toBe(0)
+      } finally {
+        counts.mockRestore()
+      }
+    })
+  })
+
+  describe('what the memory guard and the dashboard ask', () => {
+    it('says a session without a queue is not sending, through the check the guard was given', async () => {
+      busyChecks.length = 0
+      const service = await boot()
+
+      expect(service.isSending('nobody')).toBe(false)
+      expect(busyChecks.at(-1)?.(sessionId)).toBe(false)
+    })
+
+    it('tells a watcher of the queues until it stops watching', async () => {
+      const service = await boot()
+      const seen: number[] = []
+      const stop = service.watchQueues(queues => seen.push(queues.length))
+      stop()
+      await removed?.(sessionId)
+
+      expect(seen).toEqual([1])
+    })
+  })
+
+  describe('closing', () => {
+    it('refuses a send once it has drained, and queues nothing', async () => {
+      const service = await boot()
+      await service.drain()
+
+      await expect(service.submit(text('tarde'))).rejects.toThrow()
+      await expect(service.status(sessionId, randomUUID())).rejects.toThrow('shutting down')
+      await expect(withQueue(sessionId, queue => queue.getJobCounts('waiting'))).resolves.toEqual({
+        waiting: 0
+      })
+    })
+
+    it('closes although a lane that was opening fails', async () => {
+      const service = await boot()
+      const other = `${sessionId}-b`
+      let fail: () => void = () => undefined
+      const resume = jest
+        .spyOn(Queue.prototype, 'resume')
+        .mockImplementationOnce(
+          () => new Promise<void>((_resolve, reject) => (fail = () => reject(new Error('down'))))
+        )
+      try {
+        const opening = expect(service.status(other, randomUUID())).rejects.toThrow('down')
+        await until(() => resume.mock.calls.length === 1)
+        const drained = service.drain()
+        fail()
+
+        await expect(drained).resolves.toBeUndefined()
+        await opening
+      } finally {
+        resume.mockRestore()
+      }
+    })
+
+    it('starts no worker when it closes while the sessions are still loading', async () => {
+      let finish: () => void = () => undefined
+      whenLoaded = () => new Promise<void>(resolve => (finish = resolve))
+      const run = jest.spyOn(Worker.prototype, 'run')
+      try {
+        const service = await boot()
+        await shutdown(service)
+        finish()
+        await new Promise(resolve => setImmediate(resolve))
+
+        expect(run).not.toHaveBeenCalled()
+      } finally {
+        run.mockRestore()
+      }
+    })
+
+    it('stops asking for the sessions when it closes while it waits to ask again', async () => {
+      const asked = jest.fn(() => Promise.reject(new Error('no database')))
+      whenLoaded = asked
+      const service = await boot({ SEND_NOT_READY_RETRY_MS: '60000' })
+      await until(() => asked.mock.calls.length === 1)
+      await shutdown(service)
+      await new Promise(resolve => setImmediate(resolve))
+
+      expect(asked).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves no timer behind when it closes with the breaker open', async () => {
+      const cooldown = 600_000
+      const service = await boot({ SEND_BREAKER_COOLDOWN_MS: String(cooldown) })
+      const timers = jest.spyOn(global, 'setTimeout')
+      const cleared = jest.spyOn(global, 'clearTimeout')
+      try {
+        client.failNext('sendMessage', new WaOperationError('sendMessage', 'no'), 2)
+        await service.submit(text('falla 1'))
+        await service.submit(text('falla 2'))
+        await until(() => published.some(item => item.data['code'] === 'SEND_BREAKER_OPEN'))
+        const index = timers.mock.calls.findIndex(([, delay]) => delay === cooldown)
+        const breaker: unknown = timers.mock.results[index]?.value
+        expect(breaker).toBeDefined()
+
+        await shutdown(service)
+
+        expect(cleared).toHaveBeenCalledWith(breaker)
+      } finally {
+        timers.mockRestore()
+        cleared.mockRestore()
+      }
+    })
+
+    it('answers only the callers of the session that is deleted', async () => {
+      const service = await bootIdle()
+      const other = `${sessionId}-b`
+      const waiting = service.submit(text('otra', { sessionId: other }), { waitMs: 300 })
+      await new Promise(resolve => setTimeout(resolve, 100))
+      await removed?.(sessionId)
+
+      await expect(waiting).resolves.not.toHaveProperty('outcome.ok', false)
+      await removed?.(other)
+    })
+  })
+
+  describe('a job that fails around its dispatch', () => {
+    const spendsTheBudget = (): void => {
+      policy.admit.mockImplementationOnce((...args: unknown[]) => {
+        const intent = args[0] as SendIntent // reason: the only argument of `admit`
+        intent.onSpent?.(Date.now())
+        return Promise.resolve(ALLOW)
+      })
+    }
+
+    it('says the outcome is unknown when the job breaks after its dispatch mark', async () => {
+      const run = jest
+        .spyOn(SendJobProcessor.prototype, 'run')
+        .mockImplementationOnce(async (_data, hooks) => {
+          await hooks.markDispatched()
+          // What a library can reject with: not every failure is an Error
+          return jest.fn<Promise<never>, []>().mockRejectedValue('not an error')()
+        })
+      try {
+        const service = await boot()
+
+        await expect(service.submit(text('a medias'), { waitMs: 3000 })).resolves.toMatchObject({
+          outcome: { ok: false, error: { code: 'UNKNOWN_OUTCOME' } }
+        })
+      } finally {
+        run.mockRestore()
+      }
+    })
+
+    // BullMQ keeps in memory the data it failed to write: a later write must not carry the mark of a
+    // send that never started
+    it('does not carry a dispatch mark Redis refused to write', async () => {
+      const full = Object.assign(new Error('OOM command not allowed'), { name: 'ReplyError' })
+      const real = Reflect.get(Job.prototype, 'updateData')
+      const update = jest.spyOn(Job.prototype, 'updateData').mockImplementation(function (
+        this: Job,
+        data: unknown
+      ) {
+        const written = data as SendJobData // reason: the only data of these jobs
+        if (written.dispatchedAt === undefined) return real.call(this, data)
+        this.data = data
+        return Promise.reject(full)
+      })
+      try {
+        const service = await boot({ SEND_MAX_WAIT_MS: '1', SEND_NOT_READY_RETRY_MS: '5' })
+        spendsTheBudget()
+
+        const { jobId, outcome } = await service.submit(text('sin memoria'), { waitMs: 3000 })
+
+        expect(outcome).toMatchObject({ ok: false, error: { code: 'QUEUE_UNAVAILABLE' } })
+        expect(sentBodies()).toEqual([])
+        // The trim of the ended job writes its data once more
+        await until(async () => (await dataOf(jobId))?.budgetSpentAt === undefined)
+        const stored = await dataOf(jobId)
+        expect(stored).not.toHaveProperty('dispatchedAt')
+      } finally {
+        update.mockRestore()
+      }
+    })
+
+    it('does not trim a job BullMQ did not record as ended', async () => {
+      const state = jest.spyOn(Job.prototype, 'getState').mockResolvedValue('active')
+      const update = jest.spyOn(Job.prototype, 'updateData')
+      try {
+        const service = await boot()
+        spendsTheBudget()
+        await service.submit(text('x'), { waitMs: 3000 })
+        await until(() => state.mock.calls.length > 0)
+        await new Promise(resolve => setImmediate(resolve))
+
+        // What it paid and the dispatch mark; no write after the end
+        expect(update).toHaveBeenCalledTimes(2)
+      } finally {
+        state.mockRestore()
+        update.mockRestore()
+      }
+    })
+
+    it('ends the key of a send that has no message with a null id', async () => {
+      const service = await boot()
+      await service.submit(
+        {
+          sessionId,
+          chatId: CHAT,
+          content: { type: 'forward', messageId: 'true_1@c.us_A' },
+          idempotencyKey: 'k-forward'
+        },
+        { waitMs: 3000 }
+      )
+      await until(() => idempotency.complete.mock.calls.length > 0)
+
+      expect(idempotency.complete.mock.calls[0]).toMatchObject([
+        sessionId,
+        'k-forward',
+        { messageId: null }
+      ])
+    })
+  })
+
+  it.each([
+    // What came with an error would hold the job back if it were read: an older job of no chat
+    ['an error for a job', [[new Error('WRONGTYPE'), ['0', null]]]],
+    ['nothing at all', null]
+  ])('sends the jobs when the order check is answered with %s', async (_name, results) => {
+    let load: () => void = () => undefined
+    whenLoaded = () => new Promise<void>(resolve => (load = resolve))
+    const service = await boot()
+    await service.submit(text('uno'))
+    await service.submit(text('dos'))
+    const client = open[0]?.redis.client
+    if (client === undefined) throw new Error('no service')
+    const original = client.pipeline.bind(client)
+    // Only the reads of the order check (`hmget`) are answered so; the rest goes to Redis
+    const reading = jest.spyOn(client, 'pipeline').mockImplementation(() => {
+      const real: ChainableCommander = original()
+      const fake = {
+        hstrlen: (key: string, field: string) => {
+          real.hstrlen(key, field)
+          return fake
+        },
+        hmget: () => {
+          ordering = true
+          return fake
+        },
+        exec: () => (ordering ? Promise.resolve(results) : real.exec())
+      }
+      let ordering = false
+      return fake as unknown as ChainableCommander // reason: only the calls made
+    })
+    const aside = jest.spyOn(Job.prototype, 'moveToDelayed')
+    const warned = jest.spyOn(Logger.prototype, 'warn')
+    try {
+      load()
+      await until(() => sentBodies().length === 2)
+
+      expect(sentBodies()).toEqual(['uno', 'dos'])
+      expect(reading).toHaveBeenCalled()
+      expect(aside).not.toHaveBeenCalled()
+      expect(warned).not.toHaveBeenCalledWith(expect.stringContaining('Order check failed'))
+    } finally {
+      reading.mockRestore()
+      aside.mockRestore()
+      warned.mockRestore()
+    }
   })
 })
