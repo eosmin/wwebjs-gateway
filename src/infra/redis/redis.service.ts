@@ -71,6 +71,15 @@ export class RedisService implements OnModuleInit, OnApplicationShutdown {
       throttle.reset()
       this.logger.log('Redis connection restored')
     })
+    return this.keep(connection)
+  }
+
+  // Every duplicate is closed at shutdown too. BullMQ duplicates a connection for the blocking
+  // commands of a worker, and a worker closed by force (a stuck job, a frozen Redis) can reconnect
+  // that duplicate after its close, with nobody left to end it.
+  private keep(connection: Redis): Redis {
+    const duplicate = connection.duplicate.bind(connection)
+    connection.duplicate = override => this.keep(duplicate(override))
     this.connections.add(connection)
     return connection
   }
@@ -84,10 +93,12 @@ export class RedisService implements OnModuleInit, OnApplicationShutdown {
   // quit() waits in the offline queue when Redis is down, so it is bounded; disconnect() then makes
   // sure the connection stops retrying and cannot keep the process alive
   private async close(connection: Redis): Promise<void> {
-    try {
-      await withTimeout(connection.quit(), QUIT_TIMEOUT_MS, 'redis quit')
-    } catch {
-      this.logger.warn('Redis did not quit cleanly, closing the connection')
+    if (connection.status !== 'end') {
+      try {
+        await withTimeout(connection.quit(), QUIT_TIMEOUT_MS, 'redis quit')
+      } catch {
+        this.logger.warn('Redis did not quit cleanly, closing the connection')
+      }
     }
     connection.disconnect()
   }

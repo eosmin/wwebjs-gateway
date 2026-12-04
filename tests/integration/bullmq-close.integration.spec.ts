@@ -11,8 +11,7 @@ const redisUrl = REAL_ENV.REDIS_URL
 if (redisUrl === undefined) throw new Error('REDIS_URL is required by the integration suites')
 
 // The real BullMQ: the unit spec only has a stand-in for how `close` behaves. A stuck job is not run
-// here: a forced close leaves the blocking connection of the worker open until the process ends, which
-// would keep Jest from exiting (the forced path is covered by the unit spec's stand-in of BullMQ).
+// here (the forced path is covered by the unit spec's stand-in of BullMQ).
 describe('closeWorker with a real worker (integration)', () => {
   let redis: RedisService
   let queue: Queue
