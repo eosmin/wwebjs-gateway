@@ -59,4 +59,4 @@ The other options and why each was not chosen.
 | [0027](0027-user-supplied-urls-and-media-before-production.md) | User-supplied URLs get a connection of their own, the private allowlists a maximum width, a PDF is a download |
 | [0028](0028-the-container-is-the-boundary-of-the-browser.md) | The container is the boundary of the browser |
 | [0029](0029-recover-unpublished-messages-a-page-at-a-time.md) | The unpublished messages are recovered a page at a time, and a chat's new messages wait behind them |
-| [0031](0031-sign-the-delivery-headers-with-a-second-signature.md) | The delivery headers are signed with a second signature, and the first stays |
+| [0032](0032-sign-the-delivery-headers-with-a-second-signature.md) | The delivery headers are signed with a second signature, and the first stays |
