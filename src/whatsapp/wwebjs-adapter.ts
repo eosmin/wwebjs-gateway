@@ -44,6 +44,7 @@ import {
   LabelDto as LabelSchema
 } from '../types/dto.js'
 
+import { CALL_HOOK_PROBE } from './call-hook-probe.js'
 import {
   ConsoleTail,
   cleanConsoleLine,
@@ -1177,6 +1178,16 @@ export class WwebjsAdapter implements WhatsAppClientPort {
 
   getWWebVersion(): Promise<string> {
     return this.run('getWWebVersion', () => this.client.getWWebVersion())
+  }
+
+  hasCallHook(): Promise<boolean> {
+    return this.run('hasCallHook', async () => {
+      const found: unknown = await this.client.pupPage?.evaluate(CALL_HOOK_PROBE)
+      if (typeof found !== 'boolean') {
+        throw new WaOperationError('hasCallHook', 'The page could not be asked for the call hook')
+      }
+      return found
+    })
   }
 
   getClientInfo(): Promise<ClientInfoDto> {

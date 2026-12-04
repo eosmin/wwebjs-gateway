@@ -24,6 +24,10 @@ export const SystemInfo = z.object({
   wwebjsVersion: z.string(),
   nodeVersion: z.string(),
   uptimeSeconds: z.number().int().nonnegative(),
+  verifiedWwebBuild: z
+    .string()
+    .nullable()
+    .describe('The WhatsApp Web build named as verified (WWEB_VERIFIED_BUILD); null when unset'),
   sessions: z.object({
     total: z.number().int().nonnegative(),
     byStatus: z
@@ -36,7 +40,13 @@ export const SystemInfo = z.object({
         wwebVersion: z
           .string()
           .nullable()
-          .describe('Version of WhatsApp Web the session runs; null unless it is ready')
+          .describe('Version of WhatsApp Web the session runs; null unless it is ready'),
+        wwebBuildVerified: z
+          .boolean()
+          .nullable()
+          .describe(
+            'Whether the session runs the verified build; null when none is named or wwebVersion is null'
+          )
       })
     )
   })

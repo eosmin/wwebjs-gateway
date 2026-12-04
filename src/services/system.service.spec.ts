@@ -1,4 +1,5 @@
 import { readPackageInfo } from '../common/lib/package-info.js'
+import type { AppConfig } from '../config/env.schema.js'
 import type { Session } from '../database/models.js'
 import type { SessionsRepository } from '../database/repositories/sessions.repository.js'
 import type { RunningSession, SessionManager } from '../whatsapp/session-manager.service.js'
@@ -12,10 +13,13 @@ const run = (id: string, status: string, getWWebVersion: () => Promise<string>):
 describe('SystemService', () => {
   const list = jest.fn<Promise<Session[]>, []>()
   const running = jest.fn<RunningSession[], []>()
-  const service = new SystemService(
-    { list } as unknown as SessionsRepository, // reason: only list is called
-    { running } as unknown as SessionManager // reason: only running is called
-  )
+  const serviceWith = (verified?: string): SystemService =>
+    new SystemService(
+      { WWEB_VERIFIED_BUILD: verified } as AppConfig, // reason: only the verified build is read
+      { list } as unknown as SessionsRepository, // reason: only list is called
+      { running } as unknown as SessionManager // reason: only running is called
+    )
+  const service = serviceWith()
 
   beforeEach(() => {
     running.mockReturnValue([])
@@ -52,8 +56,8 @@ describe('SystemService', () => {
     const { sessions } = await service.info()
 
     expect(sessions.items).toEqual([
-      { id: 'a', status: 'ready', wwebVersion: '2.3000.1' },
-      { id: 'b', status: 'authenticating', wwebVersion: null }
+      { id: 'a', status: 'ready', wwebVersion: '2.3000.1', wwebBuildVerified: null },
+      { id: 'b', status: 'authenticating', wwebVersion: null, wwebBuildVerified: null }
     ])
   })
 
@@ -63,7 +67,9 @@ describe('SystemService', () => {
 
     const { sessions } = await service.info()
 
-    expect(sessions.items).toEqual([{ id: 'a', status: 'ready', wwebVersion: null }])
+    expect(sessions.items).toEqual([
+      { id: 'a', status: 'ready', wwebVersion: null, wwebBuildVerified: null }
+    ])
   })
 
   it('takes the status of a running session from memory, which can be ahead of the row', async () => {
@@ -72,7 +78,9 @@ describe('SystemService', () => {
 
     const { sessions } = await service.info()
 
-    expect(sessions.items).toEqual([{ id: 'a', status: 'disconnected', wwebVersion: null }])
+    expect(sessions.items).toEqual([
+      { id: 'a', status: 'disconnected', wwebVersion: null, wwebBuildVerified: null }
+    ])
     // The counts follow the same statuses as the items
     expect(sessions.byStatus).toMatchObject({ disconnected: 1, ready: 0 })
   })
@@ -83,7 +91,9 @@ describe('SystemService', () => {
 
     const { sessions } = await service.info()
 
-    expect(sessions.items).toEqual([{ id: 'a', status: 'ready', wwebVersion: null }])
+    expect(sessions.items).toEqual([
+      { id: 'a', status: 'ready', wwebVersion: null, wwebBuildVerified: null }
+    ])
   })
 
   it('leaves the version of the other sessions intact when one page fails', async () => {
@@ -96,8 +106,44 @@ describe('SystemService', () => {
     const { sessions } = await service.info()
 
     expect(sessions.items).toEqual([
-      { id: 'a', status: 'ready', wwebVersion: null },
-      { id: 'b', status: 'ready', wwebVersion: '2.3000.2' }
+      { id: 'a', status: 'ready', wwebVersion: null, wwebBuildVerified: null },
+      { id: 'b', status: 'ready', wwebVersion: '2.3000.2', wwebBuildVerified: null }
     ])
+  })
+
+  describe('the verified WhatsApp Web build', () => {
+    it('names none and judges nothing when WWEB_VERIFIED_BUILD is unset', async () => {
+      list.mockResolvedValue([session('ready', 'a')])
+      running.mockReturnValue([run('a', 'ready', () => Promise.resolve('2.3000.1'))])
+
+      const info = await service.info()
+
+      expect(info.verifiedWwebBuild).toBeNull()
+      expect(info.sessions.items[0]?.wwebBuildVerified).toBeNull()
+    })
+
+    it('says of each ready session whether it runs the verified build', async () => {
+      list.mockResolvedValue([session('ready', 'a'), session('ready', 'b'), session('ready', 'c')])
+      running.mockReturnValue([
+        run('a', 'ready', () => Promise.resolve('2.3000.9')),
+        run('b', 'ready', () => Promise.resolve('2.3000.10')),
+        // A build the page names in another form was never verified
+        run('c', 'ready', () => Promise.resolve('3.0.0'))
+      ])
+
+      const info = await serviceWith('2.3000.9').info()
+
+      expect(info.verifiedWwebBuild).toBe('2.3000.9')
+      expect(info.sessions.items.map(item => item.wwebBuildVerified)).toEqual([true, false, false])
+    })
+
+    it('does not judge a session whose build cannot be read', async () => {
+      list.mockResolvedValue([session('ready', 'a'), session('stopped', 'b')])
+      running.mockReturnValue([run('a', 'ready', () => Promise.reject(new Error('timeout')))])
+
+      const { sessions } = await serviceWith('2.3000.9').info()
+
+      expect(sessions.items.map(item => item.wwebBuildVerified)).toEqual([null, null])
+    })
   })
 })

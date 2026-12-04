@@ -4,6 +4,8 @@ import { runInNewContext } from 'node:vm'
 
 import { PIN_DURATIONS } from '../types/messages.dto.js'
 
+import { CALL_HOOK_PROBE } from './call-hook-probe.js'
+
 // The patch in patches/whatsapp-web.js@1.34.8.patch (TDD §2.5) is what makes the library work with
 // the current WhatsApp Web. These tests fail when a dependency refresh drops it. The library is
 // read as files, not imported: only the adapter may import it.
@@ -1411,6 +1413,53 @@ describe('the patched whatsapp-web.js', () => {
         module.add?.(added())
 
         expect(onIncomingCall).toHaveBeenCalledTimes(1)
+      })
+    })
+
+    // The gateway asks the page after `ready` whether the hook is there: it reads the mark this block
+    // leaves, so a patch refresh that drops the mark fails here and not as a false alert
+    describe('the probe of the gateway', () => {
+      const probe = (window: object): unknown => runInNewContext(CALL_HOOK_PROBE, { window })
+      const pageWith = (module: CallModule | undefined): object => ({ require: () => module })
+
+      it('finds the hook on a build that hands the call to setActiveCall', () => {
+        const module = moduleWith()
+        install(module)
+
+        expect(probe(pageWith(module))).toBe(true)
+      })
+
+      it('finds the hook on a build that has add alone', () => {
+        const module: CallModule = { add: jest.fn() }
+        install(module)
+
+        expect(probe(pageWith(module))).toBe(true)
+      })
+
+      it('finds none when the module has neither method', () => {
+        const module: CallModule = { on: () => undefined }
+        install(module)
+
+        expect(probe(pageWith(module))).toBe(false)
+      })
+
+      it('finds none when the methods are there and nothing wrapped them', () => {
+        expect(probe(pageWith(moduleWithAdd()))).toBe(false)
+      })
+
+      it('finds none when the module is gone or cannot be required', () => {
+        expect(probe(pageWith(undefined))).toBe(false)
+        expect(
+          probe({
+            require: () => {
+              throw new Error('unknown module')
+            }
+          })
+        ).toBe(false)
+      })
+
+      it('cannot tell on a page that has no module loader', () => {
+        expect(probe({})).toBeNull()
       })
     })
 
