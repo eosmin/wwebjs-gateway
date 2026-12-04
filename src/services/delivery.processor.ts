@@ -184,7 +184,12 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
     // Backstop for what the attempt itself could not record (the database was down, the job stalled
     // too often): a job that BullMQ gives up must not leave its delivery pending for ever
     worker.on('failed', (job, error) => {
+      // Set once the job will not be tried again
+      if (job?.finishedOn !== undefined && job.finishedOn !== null) void this.queue.ended(job)
       void this.onFailed(job, error)
+    })
+    worker.on('completed', job => {
+      void this.queue.ended(job)
     })
     // Without a listener an error of the connection would be thrown as an uncaught exception
     worker.on('error', error => {

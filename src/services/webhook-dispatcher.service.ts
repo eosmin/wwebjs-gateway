@@ -13,7 +13,11 @@ import { MetricsService } from '../infra/metrics/metrics.service.js'
 import type { EventEnvelope } from '../types/events.js'
 import { ALL_EVENTS, EventBusService } from '../whatsapp/event-bus.service.js'
 
-import { type DeliveryEnvelope, DeliveryQueueService } from './delivery-queue.service.js'
+import {
+  type DeliveryEnvelope,
+  DeliveryQueueFullError,
+  DeliveryQueueService
+} from './delivery-queue.service.js'
 import { HeldEventQueueService } from './held-event-queue.service.js'
 import { WebhookMediaService } from './webhook-media.service.js'
 import {
@@ -25,6 +29,7 @@ import {
 import { WebhookService } from './webhook.service.js'
 
 const NOT_QUEUED = 'The delivery could not be queued'
+const NO_ROOM = 'The delivery queue had no room for it; retry the delivery once the queue drains'
 
 const DRAIN_TIMEOUT_MS = 4500
 // A database that is there but does not answer must not keep an event in memory only: past this it is
@@ -52,6 +57,10 @@ const kindOf = (error: unknown): string => (error instanceof Error ? error.name 
 // - The job cannot be queued (Redis is down): the row is marked failed, so the delivery shows in the
 //   dead letters and `retry` / `retry-failed` can send it from the redacted copy. Counted as
 //   `not_queued`. When there is no row either, the event is lost and the error log is all that is left.
+//
+// A queue with no room (its budget in bytes) is not a failure of Redis: a job that fits without its
+// file goes so, counted as `file_left_out`; one that does not is a dead letter, counted as
+// `not_queued`, a held event included. A delivery with no row is always queued.
 @Injectable()
 export class WebhookDispatcherService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(WebhookDispatcherService.name)
@@ -232,7 +241,7 @@ export class WebhookDispatcherService implements OnModuleInit, OnModuleDestroy {
     }
 
     try {
-      await this.queue.enqueue(
+      const outcome = await this.queue.enqueue(
         { deliveryId, webhookId: webhook.id, envelope },
         {
           inlineMedia: webhook.mediaMode === 'inline',
@@ -240,18 +249,30 @@ export class WebhookDispatcherService implements OnModuleInit, OnModuleDestroy {
           ...(stored ? {} : { unlogged: true })
         }
       )
+      if (outcome === 'queued_without_file') {
+        results.inc({ result: 'file_left_out' })
+        this.logger.warn(
+          `The delivery queue had no room for the file of delivery ${deliveryId} to webhook ${webhook.id}; it goes by reference`
+        )
+      }
     } catch (error: unknown) {
-      // A held event is still in its queue: the run is repeated and the row stays pending
-      if (held) throw error
+      const full = error instanceof DeliveryQueueFullError
+      // A held event is still in its queue: the run is repeated and the row stays pending. Not for
+      // a full queue, which the repeats would only outlast: the row is the copy to retry from
+      if (held && !full) throw error
       results.inc({ result: 'not_queued' })
       this.fail(event, `Delivery to webhook ${webhook.id} could not be queued`, error)
-      if (stored) await this.markFailed(deliveryId, event)
+      if (stored) await this.markFailed(deliveryId, event, full ? NO_ROOM : NOT_QUEUED)
     }
   }
 
-  private async markFailed(deliveryId: string, event: EventEnvelope): Promise<void> {
+  private async markFailed(
+    deliveryId: string,
+    event: EventEnvelope,
+    reason: string
+  ): Promise<void> {
     try {
-      await this.deliveries.failUnqueued(deliveryId, NOT_QUEUED)
+      await this.deliveries.failUnqueued(deliveryId, reason)
     } catch (error: unknown) {
       this.fail(event, `Delivery ${deliveryId} could not be marked failed`, error)
     }

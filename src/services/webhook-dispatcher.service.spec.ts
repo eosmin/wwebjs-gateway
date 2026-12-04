@@ -8,7 +8,11 @@ import { MetricsService } from '../infra/metrics/metrics.service.js'
 import type { EventEnvelope } from '../types/events.js'
 import { EventBusService } from '../whatsapp/event-bus.service.js'
 
-import type { DeliveryQueueService } from './delivery-queue.service.js'
+import {
+  DeliveryQueueFullError,
+  type DeliveryQueueService,
+  type EnqueueOutcome
+} from './delivery-queue.service.js'
 import type { HeldEventQueueService } from './held-event-queue.service.js'
 import { WEBHOOK_LIST_TIMEOUT_MS, WebhookDispatcherService } from './webhook-dispatcher.service.js'
 import type { WebhookMediaService } from './webhook-media.service.js'
@@ -49,7 +53,9 @@ function setup(options: { includeRaw?: boolean } = {}) {
   const forEvent = jest.fn((_s: string, _e: string) => Promise.resolve<Webhook[]>([]))
   const create = jest.fn((data: { id?: string }) => Promise.resolve({ id: data.id }))
   const failUnqueued = jest.fn((_id: string, _error: string) => Promise.resolve())
-  const enqueue = jest.fn((_data: unknown, _options?: unknown) => Promise.resolve())
+  const enqueue = jest.fn((_data: unknown, _options?: unknown) =>
+    Promise.resolve<EnqueueOutcome>('queued')
+  )
   const fetchInline = jest.fn((_event: EventEnvelope) => Promise.resolve(new Map<string, string>()))
   const hold = jest.fn((_event: EventEnvelope) => Promise.resolve<'held' | 'full'>('held'))
   const metrics = new MetricsService()
@@ -414,6 +420,43 @@ describe('WebhookDispatcherService', () => {
         'The delivery could not be queued'
       )
       expect(await ctx.metrics.scrape()).toContain('result="not_queued"} 1')
+    })
+
+    describe('a delivery queue with no room', () => {
+      it('counts a delivery that went without its file', async () => {
+        const ctx = setup()
+        ctx.forEvent.mockResolvedValue([webhook('w1')])
+        ctx.enqueue.mockResolvedValueOnce('queued_without_file')
+
+        await dispatched(ctx, event())
+
+        expect(ctx.failUnqueued).not.toHaveBeenCalled()
+        expect(await ctx.metrics.scrape()).toContain('result="file_left_out"} 1')
+      })
+
+      it('leaves a delivery that does not fit as a dead letter that says why', async () => {
+        const ctx = setup()
+        ctx.forEvent.mockResolvedValue([webhook('w1')])
+        ctx.enqueue.mockRejectedValueOnce(new DeliveryQueueFullError())
+
+        await dispatched(ctx, event())
+
+        expect(ctx.failUnqueued).toHaveBeenCalledWith(
+          expect.any(String),
+          'The delivery queue had no room for it; retry the delivery once the queue drains'
+        )
+        expect(await ctx.metrics.scrape()).toContain('result="not_queued"} 1')
+      })
+
+      it('does so for a held event too, instead of repeating its run', async () => {
+        const ctx = setup()
+        ctx.forEvent.mockResolvedValue([webhook('w1')])
+        ctx.enqueue.mockRejectedValueOnce(new DeliveryQueueFullError())
+
+        await expect(ctx.service.fanOut(event())).resolves.toBe('done')
+
+        expect(ctx.failUnqueued).toHaveBeenCalledTimes(1)
+      })
     })
 
     it('survives a dead letter that cannot be marked either', async () => {

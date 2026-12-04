@@ -182,11 +182,18 @@ export function redactForStorage(event: DeliveryEnvelope): DeliveryEnvelope {
   const name = event.event as WaEventName
   if (name === 'qr') return { ...event, data: { qr: REDACTED } }
   if (name === 'code') return { ...event, data: { code: REDACTED } }
-  const data = mapMessages(name, event.data, message => {
+  return withoutFiles(event) ?? event
+}
+
+// The envelope without the bytes of any file, which goes by its `downloadUrl` then; undefined when
+// it carries none
+export function withoutFiles(event: DeliveryEnvelope): DeliveryEnvelope | undefined {
+  let found = false
+  const data = mapMessages(event.event as WaEventName, event.data, message => {
     const media = message.media
-    return isDict(media) && 'base64' in media
-      ? { ...message, media: withoutKey(media, 'base64') }
-      : message
+    if (!isDict(media) || !('base64' in media)) return message
+    found = true
+    return { ...message, media: withoutKey(media, 'base64') }
   })
-  return { ...event, data: asJson(data) }
+  return found ? { ...event, data: asJson(data) } : undefined
 }
