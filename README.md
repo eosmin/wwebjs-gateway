@@ -176,6 +176,7 @@ internal link is broken or when a guide is missing from this list.
 - [ADR 0030](docs/adr/0030-a-failed-write-of-a-session-is-not-forgotten.md): what a failed write of a session leaves undone is retried, and a new session never inherits it
 - [ADR 0031](docs/adr/0031-sign-the-delivery-headers-with-a-second-signature.md): the delivery headers are signed with a second signature, and the first stays.
 - [ADR 0032](docs/adr/0032-cap-the-shutdown-phases-and-park-late-events.md): the shutdown takes no new work, runs in capped phases, and parks the events of the messages it keeps back.
+- [ADR 0033](docs/adr/0033-a-long-wait-of-one-chat-leaves-the-send-lane.md): a long wait of one chat leaves the send lane, and quiet hours are not time waited.
 
 ## Repository settings
 
