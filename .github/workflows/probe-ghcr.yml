@@ -1,0 +1,88 @@
+# Temporary: tries the steps of the publish job on this pull request, without the push. Removed
+# before the merge.
+name: Dry run of publish
+
+on:
+  pull_request:
+    paths: ['.github/workflows/probe-ghcr.yml']
+
+permissions: {}
+
+jobs:
+  tried:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      apt-week: ${{ steps.apt-week.outputs.week }}
+      layers: ${{ steps.layers.outputs.layers }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - id: apt-week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          tags: wwebjs-gateway:ci
+          load: true
+          push: false
+          build-args: APT_CACHE_BUST=${{ steps.apt-week.outputs.week }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - id: layers
+        run: |
+          layers="$(docker image inspect --format '{{json .RootFS.Layers}}' wwebjs-gateway:ci)"
+          echo "layers=$layers" >> "$GITHUB_OUTPUT"
+
+  published:
+    needs: tried
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          tags: wwebjs-gateway:ci
+          load: true
+          push: false
+          build-args: APT_CACHE_BUST=${{ needs.tried.outputs.apt-week }}
+          cache-from: type=gha
+      - name: The files of the image are the ones that were tried
+        env:
+          TRIED: ${{ needs.tried.outputs.layers }}
+        run: |
+          built="$(docker image inspect --format '{{json .RootFS.Layers}}' wwebjs-gateway:ci)"
+          if [ -z "$TRIED" ] || [ "$built" != "$TRIED" ]; then
+            echo 'this image is not the one security-scan tried; run all the jobs again' >&2
+            exit 1
+          fi
+          echo "same layers: $built"
+      - name: The package is private
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PACKAGE_OWNER: ${{ github.repository_owner }}
+          PACKAGE_NAME: wwebjs-gateway
+        run: node scripts/check-package-private.ts
+      - name: The guard refuses a package that is not there
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PACKAGE_OWNER: ${{ github.repository_owner }}
+          PACKAGE_NAME: wwebjs-gateway-not-there
+        run: |
+          if node scripts/check-package-private.ts; then echo 'the guard let it pass' >&2; exit 1; fi

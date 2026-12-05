@@ -60,7 +60,7 @@ the repository has not verified any.
 | Missing                                                                    | Step                         |
 | -------------------------------------------------------------------------- | ---------------------------- |
 | The deployment files and this guide verified end to end on a real deployment | 11.5                        |
-| Publishing the image from CI                                               | 11.6                         |
+| Deploying the image that CI publishes                                      | 11.6                         |
 | The choice of host                                                         | The owner, `docs/TDD.md` §11 |
 
 ## Open questions about this platform

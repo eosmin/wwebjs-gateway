@@ -81,14 +81,18 @@ These are not in a file; they live in the settings of the repository:
 
 The four contexts of the ruleset are the four jobs of `.github/workflows/ci.yml`; renaming a job there
 without changing the ruleset makes the check never report and the merge impossible. What each job does is
-in [development](development.md).
+in [development](development.md). The fifth job, `publish`, is not a context of the ruleset: it runs only
+on `main`, after those four.
 
 ## Secrets and permissions of the workflows
 
 No workflow uses a repository secret: the only credential is the `github.token` that GitHub gives each
 run, and each workflow asks for the least it needs.
 
-- `ci.yml` has `contents: read`.
+- `ci.yml` has `contents: read`. Only its `publish` job, which runs for a push to `main` after the four
+  required checks, adds `packages: write`, to push the image to the private package of the repository
+  ([ADR 0041](adr/0041-publish-the-image-to-a-private-package.md)). The package was created by the owner,
+  and gives the repository the Write role under **Manage Actions access**.
 - `wwebjs release watch` has `contents: read` and `issues: write`: it opens one issue when
   `whatsapp-web.js` has a newer release ([upgrading](upgrading.md)).
 - `WhatsApp Web build watch` starts with no permissions. Its job that opens a browser can only read the

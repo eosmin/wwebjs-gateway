@@ -70,3 +70,4 @@ The other options and why each was not chosen.
 | [0038](0038-bound-every-query-of-the-gateway.md) | Every query of the gateway has a time limit |
 | [0039](0039-bound-the-held-events-in-bytes.md) | The held events are bounded in bytes |
 | [0040](0040-logged-objects-keep-only-listed-fields.md) | A logged object keeps only its listed fields |
+| [0041](0041-publish-the-image-to-a-private-package.md) | CI publishes the image to a private package, after reading that it is private |
