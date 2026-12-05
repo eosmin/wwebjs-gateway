@@ -11,7 +11,7 @@ import type { AppConfig } from '../config/env.schema.js'
 import { closeQueue } from '../infra/redis/bullmq-close.js'
 import { RedisService } from '../infra/redis/redis.service.js'
 
-import { DeliveryLedger, type PendingJob } from './delivery-ledger.js'
+import { DeliveryLedger, type PendingJob, reconcileLedger } from './delivery-ledger.js'
 import { REDACTED_EVENTS, withoutFiles } from './webhook-payload.js'
 
 // One queue for every webhook: the retries of a delivery are BullMQ attempts of one job, and a
@@ -333,28 +333,14 @@ export class DeliveryQueueService implements OnModuleDestroy {
     return withTimeout(this.reading, this.config.SEND_ENQUEUE_TIMEOUT_MS, 'delivery queue load')
   }
 
-  // Makes the ledger say what Redis holds: the jobs it did not know are measured, without loading
-  // them, and the ones that left are forgotten. A job added while this runs is not touched
   private async readPending(): Promise<void> {
-    const known = this.ledger.ids().filter(id => !this.adding.has(id))
-    const queue = this.open()
-    const ids = await queue.getRanges(LIVE_STATES, 0, -1)
-    const unknown = ids.filter(id => !this.ledger.has(id))
-    for (let start = 0; start < unknown.length; start += PAGE_SIZE) {
-      const page = unknown.slice(start, start + PAGE_SIZE)
-      const pipeline = this.redis.client.pipeline()
-      for (const id of page) pipeline.hstrlen(queue.toKey(id), 'data')
-      const answers = (await pipeline.exec()) ?? []
-      answers.forEach(([error, size], index) => {
-        if (error !== null) throw error
-        const id = page[index]
-        if (id !== undefined && Number(size) > 0) {
-          this.ledger.add(id, { webhookId: webhookIdOf(id), bytes: Number(size) })
-        }
-      })
-    }
-    const pending = new Set(ids)
-    for (const id of known) if (!pending.has(id)) this.ledger.remove(id)
+    await reconcileLedger(this.ledger, {
+      queue: this.open(),
+      redis: this.redis.client,
+      states: LIVE_STATES,
+      adding: this.adding,
+      webhookIdOf
+    })
     this.loaded = true
   }
 

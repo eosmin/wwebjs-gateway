@@ -50,7 +50,7 @@ const kindOf = (error: unknown): string => (error instanceof Error ? error.name 
 //   whole event is held in a queue of its own and goes to its webhooks once the list can be read
 //   (`fanOut`). Counted as `held`. A QR or a pairing code is not kept: it is a credential that dies
 //   within a minute. That one, an event Redis does not take and one over WEBHOOK_HELD_EVENTS_MAX
-//   are lost, counted as `not_queued`, and the error log is all that is left.
+//   or WEBHOOK_HELD_EVENTS_MAX_BYTES are lost, counted as `not_queued`, and the error log is all that is left.
 // - The row cannot be stored (the database is down): the job is queued all the same, because the
 //   receiver must not miss an event for the sake of its log. It carries a delivery id with no row;
 //   the processor delivers it and its attempts have nothing to record. Counted as `unlogged`.
@@ -168,7 +168,7 @@ export class WebhookDispatcherService implements OnModuleInit, OnModuleDestroy {
       const then =
         outcome === 'held'
           ? 'the event is held'
-          : 'too many events are held already and the event is lost'
+          : 'the held events have no room (WEBHOOK_HELD_EVENTS_MAX, WEBHOOK_HELD_EVENTS_MAX_BYTES) and the event is lost'
       this.fail(event, `${unread}; ${then}`, cause)
     } catch (error: unknown) {
       results.inc({ result: 'not_queued' })

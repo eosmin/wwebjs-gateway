@@ -61,6 +61,7 @@ The numbers are the defaults; every variable is in [config-reference](config-ref
 | Recent calls kept to reject them     | 50 (`CALL_CACHE_SIZE`)      | In memory ([calls](calls.md))                          |
 | Media inline in a webhook            | 5 MiB (`WEBHOOK_INLINE_MEDIA_MAX_BYTES`) | Larger media goes by URL ([webhooks](webhooks.md)) |
 | Bytes of the waiting deliveries      | 64 MiB per webhook, 256 MiB in all (`WEBHOOK_QUEUE_MAX_BYTES_PER_WEBHOOK`, `WEBHOOK_QUEUE_MAX_BYTES_TOTAL`) | Without the file, then a dead letter ([webhooks](webhooks.md)) |
+| Held events (Postgres down) | 20000 and 128 MiB (`WEBHOOK_HELD_EVENTS_MAX`, `WEBHOOK_HELD_EVENTS_MAX_BYTES`) | The event is lost, counted as `not_queued` ([webhooks](webhooks.md)) |
 | Delivery attempts of a webhook       | 10 (`WEBHOOK_MAX_ATTEMPTS`) | Then the delivery is a dead letter (`failed`)                     |
 | Events replayed to a socket          | 5000 events or 300 s        | `EVENT_REPLAY_MAX_EVENTS`, `EVENT_REPLAY_WINDOW_SECONDS` ([websocket](websocket.md)) |
 | Packets queued for a slow socket     | 1000 (`SOCKET_MAX_QUEUED_EVENTS`) | Past it the socket is disconnected               |

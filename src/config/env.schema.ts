@@ -402,6 +402,9 @@ export const envSchema = z
     WEBHOOK_HELD_EVENTS_MAX: count(20000, { min: 1 }).describe(
       'Events held in Redis while their webhooks cannot be read (Postgres down and the list not in memory); one more is lost, counted as not_queued. Each one takes the size of the event'
     ),
+    WEBHOOK_HELD_EVENTS_MAX_BYTES: count(134217728, { min: 1 }).describe(
+      'Bytes the held events may take in Redis, the failed ones kept for a day included; an event that does not fit is lost, counted as not_queued. Keep the maxmemory of Redis well above this and the other byte budgets together'
+    ),
     WEBHOOK_TIMEOUT_MS: count(10000, { min: 1 }).describe(
       'Milliseconds a webhook endpoint has to answer'
     ),
