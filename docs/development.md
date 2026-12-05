@@ -111,7 +111,11 @@ needs for the ESM-only packages of Nest 12. If you run `jest` through another to
 - **Unit specs** do not touch the network or a database. The WhatsApp client is replaced by the fake of
   `tests/helpers/fake-whatsapp-client.ts`, so the sessions, the pipeline and the controllers run
   without a browser. The global thresholds of `pnpm test:cov` are 80 % of lines, functions and
-  statements and 75 % of branches.
+  statements and 75 % of branches. In both suites, the
+  `PerformanceObserver`s and the unreferenced intervals a spec file started are stopped when the next
+  file of its worker starts (`tests/helpers/release-spec-leftovers.ts`): Node keeps both outside the
+  file's vm context, which would otherwise stay alive until the worker ends. A referenced interval or
+  an open socket is still a leak, and fails `pnpm test`.
 - **Integration specs** (`tests/integration/`) use a real Postgres and a real Redis: run
   `pnpm infra:up` first. They run one at a time. The critical code (the send queue, the event
   pipeline and the order buffer) has 90 % thresholds, measured with the unit specs of those files too.

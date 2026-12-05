@@ -9,11 +9,15 @@ module.exports = {
   maxWorkers: Math.min(6, Math.max(1, availableParallelism() - 1)),
   testEnvironment: 'node',
   // `process.hrtime` stays real under `jest.useFakeTimers()`. The Node metrics of a MetricsService keep
-  // intervals that cannot be stopped and measure with it: a faked value in between makes the next tick
-  // record one sample for every 100 ms of uptime of the machine, and the worker spins until it is
-  // force exited. A spec that passes its own `doNotFake` repeats 'hrtime' (this list is replaced).
+  // intervals that run until the next spec file starts and measure with it: a faked value in between
+  // makes the next tick record one sample for every 100 ms of uptime of the machine, and the worker
+  // spins until it is force exited. A spec that passes its own `doNotFake` repeats 'hrtime' (this list is replaced).
   fakeTimers: { doNotFake: ['hrtime'] },
   setupFiles: ['<rootDir>/tests/helpers/env.ts'],
+  // Frees the vm context of each finished spec file (the integration suites inherit it): a worker
+  // that keeps them is too big to be gone in the 500 ms Jest gives it, and the run fails
+  // (`scripts/jest-strict.ts`)
+  setupFilesAfterEnv: ['<rootDir>/tests/helpers/release-spec-leftovers.ts'],
   transform: { '^.+\\.tsx?$': ['ts-jest', { tsconfig: '<rootDir>/tsconfig.spec.json' }] },
   moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json'],
   // Sources import siblings with the ESM `.js` suffix; Jest resolves the `.ts` file behind it
