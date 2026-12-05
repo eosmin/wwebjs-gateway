@@ -110,6 +110,7 @@ Every environment variable the gateway reads. `.env.example` declares the same s
 | `INBOUND_HOOK_MAX_PER_MINUTE` | integer, 1 or more | no | `60` | Messages one inbound hook (POST /v1/hooks/inbound/:token) accepts per minute; one more is refused with 429 RATE_LIMITED. Stricter than RATE_LIMIT_MAX, which also applies to the address |
 | `WEBHOOK_TEST_MAX_PER_MINUTE` | integer, 1 or more | no | `6` | Test pings (POST /v1/webhooks/:id/test) a webhook accepts per minute; one more is refused with 429 RATE_LIMITED. Each one is a signed request to the URL of the webhook |
 | `WEBHOOK_HELD_EVENTS_MAX` | integer, 1 or more | no | `20000` | Events held in Redis while their webhooks cannot be read (Postgres down and the list not in memory); one more is lost, counted as not_queued. Each one takes the size of the event |
+| `WEBHOOK_HELD_EVENTS_MAX_BYTES` | integer, 1 or more | no | `134217728` | Bytes the held events may take in Redis, the failed ones kept for a day included; an event that does not fit is lost, counted as not_queued. Keep the maxmemory of Redis well above this and the other byte budgets together |
 | `WEBHOOK_TIMEOUT_MS` | integer, 1 or more | no | `10000` | Milliseconds a webhook endpoint has to answer |
 | `WEBHOOK_MAX_ATTEMPTS` | integer, 1 or more | no | `10` | Delivery attempts per webhook event |
 | `WEBHOOK_BACKOFF_MS` | integer, 1 or more | no | `5000` | Milliseconds before the first webhook retry; later retries back off exponentially |

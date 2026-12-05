@@ -1,4 +1,4 @@
-# ADR 0039: a logged object keeps only its listed fields
+# ADR 0040: a logged object keeps only its listed fields
 
 Status: Accepted (2026-12-04)
 

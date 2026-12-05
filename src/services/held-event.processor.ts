@@ -51,6 +51,9 @@ export class HeldEventProcessor implements OnModuleInit, OnModuleDestroy {
       lockDuration: LOCK_MS,
       maxStalledCount: MAX_STALLED
     })
+    worker.on('completed', job => {
+      if (job.id !== undefined) this.queue.release(job.id)
+    })
     worker.on('failed', (job, error) => {
       this.onFailed(job, error)
     })

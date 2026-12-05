@@ -136,7 +136,7 @@ The logs are JSON lines. They are meant to hold no message content and no creden
   also the ones refused afterwards (the allowance, the body). The request line with the same request id has the caller
   address: look there when a URL may have leaked, and revoke that hook.
 
-See [ADR 0039](adr/0039-logged-objects-keep-only-listed-fields.md).
+See [ADR 0040](adr/0040-logged-objects-keep-only-listed-fields.md).
 
 ## Alerts
 
