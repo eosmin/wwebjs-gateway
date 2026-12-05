@@ -118,6 +118,26 @@ When it fails, read the log of the run:
 
 GitHub pauses scheduled workflows after 60 days without activity in the repository; re-enable it in the **Actions** tab.
 
+## What the logs hold
+
+The logs are JSON lines. They are meant to hold no message content and no credential:
+
+- **A request** is written with its id, method, path, caller address and the headers `host`, `user-agent`, `accept`,
+  `content-type`, `content-length`, `x-request-id`, `x-forwarded-for` and `x-forwarded-proto`; a header that holds a
+  credential shows as `[Redacted]`, and any other is left out. The query string is replaced as a whole by
+  `?[Redacted]`, and the token of an inbound hook in the path is redacted. **The rest of the path is written**, and
+  the paths of chats, contacts and messages hold phone numbers: treat the logs as personal data.
+- **An object** that is logged keeps only identifiers of the gateway, kinds, counts and times; `omittedFields` says
+  how many fields were left out. **An error** keeps its type, message, stack, causes and system codes. The text of a
+  Prisma validation error is replaced, because it quotes the data it refused.
+- **A text** is only scrubbed for keys, tokens, QR strings and passwords in URLs. The message of an error written by a
+  library can quote something else.
+- **An inbound hook** writes `Inbound hook <hookId> was called` with the session for every call with a valid token,
+  also the ones refused afterwards (the allowance, the body). The request line with the same request id has the caller
+  address: look there when a URL may have leaked, and revoke that hook.
+
+See [ADR 0039](adr/0039-logged-objects-keep-only-listed-fields.md).
+
 ## Alerts
 
 [`ops/prometheus-alerts.yml`](../ops/prometheus-alerts.yml) holds the rules. Put it under `rule_files:` of Prometheus and set the `job` of the `GatewayDown` rule to the name of your scrape job. Each rule has a `description` (what fires it and why that threshold) and an `action` (what to do first). The thresholds are small because the gateway is one instance with a few sessions; raise them with your volume. A test (`tests/ops/prometheus-alerts.spec.ts`) fails when a rule cites a series or label that [`metrics.md`](metrics.md) does not have, so a renamed metric cannot leave an alert that never fires.

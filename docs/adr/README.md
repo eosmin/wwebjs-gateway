@@ -68,3 +68,4 @@ The other options and why each was not chosen.
 | [0036](0036-hold-before-the-insert.md) | Hold an opt-out candidate before the insert, on disk when Redis does not take it |
 | [0037](0037-filter-the-outgoing-traffic-on-the-server.md) | Filter the outgoing traffic of the gateway on the server |
 | [0038](0038-bound-every-query-of-the-gateway.md) | Every query of the gateway has a time limit |
+| [0039](0039-logged-objects-keep-only-listed-fields.md) | A logged object keeps only its listed fields |

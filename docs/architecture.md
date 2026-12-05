@@ -157,6 +157,7 @@ Never scale it horizontally ([limits](limits.md)).
 
 ## Observability
 
-Structured JSON logs (pino) with redaction of keys, tokens and QR strings, Prometheus metrics at
+Structured JSON logs (pino) with redaction of keys, tokens and QR strings, where a logged object keeps only listed
+fields ([operations](operations.md#what-the-logs-hold)), Prometheus metrics at
 `/metrics` ([metrics](metrics.md)), the system report at `GET /v1/system/info`, and, when
 `BULL_BOARD_ENABLED=true`, the queues at `/admin/queues` ([operations](operations.md)).

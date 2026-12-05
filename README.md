@@ -182,6 +182,7 @@ internal link is broken or when a guide is missing from this list.
 - [ADR 0036](docs/adr/0036-hold-before-the-insert.md): an incoming message is held for the send policy before it is stored, on disk when Redis does not take it.
 - [ADR 0037](docs/adr/0037-filter-the-outgoing-traffic-on-the-server.md): what the browser may not reach is closed by a firewall of the server.
 - [ADR 0038](docs/adr/0038-bound-every-query-of-the-gateway.md): every query has a time limit, so a frozen Postgres is an outage and not a wait without end.
+- [ADR 0039](docs/adr/0039-logged-objects-keep-only-listed-fields.md): a logged object keeps only its listed fields, and a request line has no query string.
 
 ## Repository settings
 

@@ -11,6 +11,7 @@ import { APP_CONFIG } from '../config/config.module.js'
 import type { AppConfig } from '../config/env.schema.js'
 import { IdempotencyRepository } from '../database/repositories/idempotency.repository.js'
 import { SessionsRepository } from '../database/repositories/sessions.repository.js'
+import { outsideRequest } from '../infra/logger/outside-request.js'
 import { MetricsService } from '../infra/metrics/metrics.service.js'
 import { closeQueue, closeWorker } from '../infra/redis/bullmq-close.js'
 import { isRedisOutOfMemory } from '../infra/redis/redis-errors.js'
@@ -629,7 +630,8 @@ export class SendQueueService implements OnModuleInit, OnModuleDestroy {
     if (this.closing) return Promise.reject(new Error('The send queue is shutting down'))
     let lane = this.lanes.get(sessionId)
     if (!lane) {
-      lane = this.openLane(sessionId)
+      // The worker of the lane outlives the send that may be opening it: it is made outside
+      lane = outsideRequest(() => this.openLane(sessionId))
       this.lanes.set(sessionId, lane)
       lane.catch(() => this.lanes.delete(sessionId))
     }

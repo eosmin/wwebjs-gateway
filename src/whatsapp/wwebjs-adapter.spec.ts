@@ -747,6 +747,39 @@ describe('calls', () => {
     expect(warn).toHaveBeenCalledWith('getChats failed [PAGE_ERROR] (TypeError): x is undefined')
   })
 
+  // A listing of every chat meets the same odd message each time it is asked for
+  it('says once in a while, not once a chat, that a message was left out', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
+    try {
+      const h = harness()
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation()
+      ready(h)
+      const odd = waChat({ lastMessage: waMessage({ from: undefined }) })
+      stub(h.client, 'getChats').mockResolvedValue([odd, odd, odd])
+      const leftOut = () =>
+        warn.mock.calls.map(call => String(call[0])).filter(line => line.includes('left out of'))
+
+      await h.adapter.getChats()
+      await h.adapter.getChats()
+      expect(leftOut()).toHaveLength(1)
+
+      jest.advanceTimersByTime(60_000)
+      await h.adapter.getChats()
+      expect(leftOut()).toHaveLength(2)
+      expect(leftOut()[1]).toContain('(5 more since the last line)')
+
+      // Another way of being odd is not hidden by the first one
+      stub(h.client, 'getChats').mockResolvedValue([
+        waChat({ lastMessage: waMessage({ links: [{ link: 5, isSuspicious: false }] }) })
+      ])
+      await h.adapter.getChats()
+      expect(leftOut()).toHaveLength(3)
+      expect(leftOut()[2]).toContain('links.0.link')
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
   it('logs the original cause of a failed send and of a failed createGroup, without ids', async () => {
     const h = harness()
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation()

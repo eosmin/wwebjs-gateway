@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 
 import { Logger } from '@nestjs/common'
@@ -85,7 +86,8 @@ describe('send queue (integration)', () => {
   // A new service over the same Redis: what a restarted process has
   const boot = async (
     env: Record<string, string> = {},
-    onMetric?: () => void
+    onMetric?: () => void,
+    atBoot: { id: string }[] = [{ id: sessionId }]
   ): Promise<SendQueueService> => {
     const settings = config(env)
     const redis = new RedisService(settings)
@@ -107,7 +109,7 @@ describe('send queue (integration)', () => {
       })
     } as unknown as SessionManager
     const rows = {
-      list: () => Promise.resolve([{ id: sessionId }])
+      list: () => Promise.resolve(atBoot)
     } as unknown as SessionsRepository
     const pipeline = {
       publish: (id: string, event: string, data: Record<string, unknown>) => {
@@ -255,6 +257,25 @@ describe('send queue (integration)', () => {
 
     await until(() => sentBodies().length === bodies.length)
     expect(sentBodies()).toEqual(bodies)
+  })
+
+  // A worker keeps the async context it was made in, and `nestjs-pino` keeps the request there:
+  // opened by the first send of a session, every line of its lane would carry that `req`
+  it('runs the worker of a lane outside the context of the send that opened it', async () => {
+    const request = new AsyncLocalStorage<string>()
+    const seen: (string | undefined)[] = []
+    // No session row at boot, so the lane is opened by the send
+    const service = await boot({}, undefined, [])
+    await until(() => open.at(-1)?.redis.client.status === 'ready')
+    policy.admit.mockImplementation(() => {
+      seen.push(request.getStore())
+      return Promise.resolve(ALLOW)
+    })
+
+    await request.run('POST /messages', () => service.submit(text('uno'), { waitMs: 5000 }))
+
+    expect(sentBodies()).toEqual(['uno'])
+    expect(seen).toEqual([undefined])
   })
 
   it('does not hold the order when the policy delays the first job', async () => {
