@@ -98,8 +98,8 @@ issue that the release watch opens is this one:
    If a new build is now the one you checked, move the verified build in the same flow
    ([operations](operations.md), "Moving the verified build").
 9. **Rollback.** Redeploy the previous version of the gateway (the previous commit of `main`, built into
-   its image). Tagging the images and publishing them from CI arrives with step 11.6 of the plan, so until
-   then the rollback is a rebuild of the previous commit.
+   its image). CI publishes an image for each commit of `main` ([deploy](deploy-vps.md#the-published-image)),
+   but no guide or script deploys from it yet, so the rollback is still a rebuild of the previous commit.
 
 ## Level 3: degrade safely
 

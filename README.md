@@ -183,6 +183,7 @@ internal link is broken or when a guide is missing from this list.
 - [ADR 0037](docs/adr/0037-filter-the-outgoing-traffic-on-the-server.md): what the browser may not reach is closed by a firewall of the server.
 - [ADR 0038](docs/adr/0038-bound-every-query-of-the-gateway.md): every query has a time limit, so a frozen Postgres is an outage and not a wait without end.
 - [ADR 0039](docs/adr/0039-bound-the-held-events-in-bytes.md): the events held while Postgres is down are bounded in bytes too.
+- [ADR 0041](docs/adr/0041-publish-the-image-to-a-private-package.md): CI publishes the image of `main` to a private package, and only after it reads that it is private.
 
 ## Repository settings
 

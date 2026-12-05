@@ -53,6 +53,26 @@ docker build --build-arg APT_CACHE_BUST="$(date -u +%G-W%V)" .
 Never add `--privileged`, capabilities, the Docker socket or a folder of the host, and restrict the
 outgoing traffic where you can.
 
+### The published image
+
+Each push to `main` that passes the four required checks is published by the `publish` job of CI as
+`ghcr.io/eosmin/wwebjs-gateway:sha-<commit>`, one tag for each commit and none that moves
+([ADR 0041](adr/0041-publish-the-image-to-a-private-package.md)). The package is private: pulling it
+needs `docker login ghcr.io` with a personal access token (classic) with only `read:packages`. The
+compose file of this guide still builds on the server.
+
+The package has to stay private, and GitHub lets nobody make a public package private again. The job
+asks for its visibility right before the push and fails if it is not `private` or cannot be read. If the
+package is ever deleted, do not let a workflow create it again: a workflow gives a new package the
+visibility of the repository, which is public. Create it first by hand:
+
+1. With a personal access token (classic) with `write:packages`, push any empty image, without the
+   `org.opencontainers.image.source` label, to `ghcr.io/<owner>/wwebjs-gateway`.
+2. See in the page of the package that it says **Private**.
+3. In its settings, under **Manage Actions access**, add the repository with the **Write** role. Change
+   nothing of its visibility.
+4. Delete the token.
+
 ## Preparing the server
 
 A server with a recent Debian or Ubuntu, at least 4 GB of RAM (size it by the sessions: `MAX_SESSIONS`),
@@ -263,7 +283,7 @@ queued count as having no job in the first sweep after the update ([webhooks](we
 | ----------------------------------------------------------------------------- | ------ |
 | This guide, the backup and the restore verified end to end on a real server   | 11.5   |
 | The firewall of the outgoing traffic, verified on a real server               | 11.5   |
-| Publishing the image from CI and tagging it                                   | 11.6   |
+| Deploying the published image, and rolling back to one                        | 11.6   |
 | The choice of host                                                            | The owner, `docs/TDD.md` §11 |
 
 Never put the gateway in front of real conversations from the development compose: it has public default
