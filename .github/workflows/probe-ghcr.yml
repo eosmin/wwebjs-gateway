@@ -1,0 +1,26 @@
+# Temporary: proves what GITHUB_TOKEN can read of the image package. Removed before the merge.
+name: Probe of the package visibility
+
+on:
+  pull_request:
+    paths: ['.github/workflows/probe-ghcr.yml']
+
+permissions: {}
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      packages: read
+    steps:
+      - name: Ask for the visibility, printing nothing else
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for path in "users/eosmin/packages/container/wwebjs-gateway" "user/packages/container/wwebjs-gateway"; do
+            code="$(curl --silent --show-error --output body.json --write-out '%{http_code}' \
+              -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+              "https://api.github.com/$path")"
+            echo "$path -> $code, visibility: $(jq -r '.visibility // "none"' body.json), message: $(jq -r '.message // "none"' body.json)"
+          done
