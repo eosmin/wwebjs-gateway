@@ -31,9 +31,9 @@ patchedDependencies:
 # fixed in 3.22.1). Prisma stays on 7.10.1 (TDD), so the patch release of the same 3.x line is forced;
 # remove the entry once @prisma/config asks for effect 3.22.1 or later itself.
 # minimatch is forced only from 7.0.0 up, the versions its advisories name (CVE-2026-118764,
-# CVE-2026-140006; development tools only): eslint, @eslint/config-array, typescript-estree, @nestjs/cli
-# and test-exclude call `Minimatch` or `minimatch`, which 11 keeps. Never widen the range downwards:
-# readdir-glob (archiver) needs the default export of 5.x.
+# CVE-2026-140006; development tools only): eslint, @eslint/config-array, typescript-estree, @nestjs/cli,
+# eslint-plugin-import-x and test-exclude call `Minimatch` or `minimatch`, which 11 keeps. Never widen
+# the range downwards: readdir-glob (archiver) needs the default export of 5.x.
 overrides:
   'basic-ftp@<6.2.6': 6.2.6
   'glob@<14.0.7': 14.0.7

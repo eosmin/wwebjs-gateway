@@ -5,7 +5,8 @@
 
 # zod 3.25.76 (fixed in 4.6.x): denial of service through unbounded array validation. It is used by
 # chromium-bidi 14.0.0, which puppeteer-core reaches only with `protocol: 'webDriverBiDi'`.
-# whatsapp-web.js never sets it, so the browser is driven over CDP and the validator never sees input
-# (src/whatsapp/wwebjs-adapter.spec.ts checks that neither is loaded). Forcing zod 4 under it breaks
-# its parser: an invalid command ends in a TypeError. The gateway's own zod is 4.x.
+# whatsapp-web.js and the gateway never set it, so the browser is driven over CDP and the validator
+# never sees input (src/whatsapp/wwebjs-adapter.spec.ts checks the protocol and the browser the client
+# asks puppeteer for). Forcing zod 4 under it breaks its parser: an invalid command ends in a
+# TypeError. The gateway's own zod is 4.x.
 CVE-2023-54404 exp:2027-01-28
