@@ -3,6 +3,7 @@ import {
   type ExecutionContext,
   Inject,
   Injectable,
+  Logger,
   createParamDecorator
 } from '@nestjs/common'
 import type { FastifyRequest } from 'fastify'
@@ -17,6 +18,8 @@ export type InboundRequest = FastifyRequest & { inboundGrant?: InboundHookGrant 
 // nothing more, and a hook that is over its allowance is refused before its body is parsed.
 @Injectable()
 export class InboundTokenGuard implements CanActivate {
+  private readonly logger = new Logger(InboundTokenGuard.name)
+
   constructor(@Inject(InboundHookService) private readonly hooks: InboundHookService) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -24,6 +27,9 @@ export class InboundTokenGuard implements CanActivate {
     const { token } = (request.params ?? {}) as { token?: unknown }
     if (typeof token !== 'string') throw new UnauthorizedError('UNAUTHORIZED')
     const grant = await this.hooks.resolve(token)
+    // Which hook is used, for whoever audits a leaked URL: written before anything can refuse the
+    // call, since the line of the request hides the token and holds no id
+    this.logger.log(`[${grant.sessionId}] Inbound hook ${grant.hookId} was called`)
     this.hooks.admitSend(grant.hookId)
     request.inboundGrant = grant
     return true

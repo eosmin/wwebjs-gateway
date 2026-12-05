@@ -16,6 +16,7 @@ import wwebjs, {
 import { z } from 'zod'
 
 import { LONG_CALL_TIMEOUT_MS } from '../common/lib/call-limits.js'
+import { LogThrottle } from '../common/lib/log-throttle.js'
 import { withTimeout } from '../common/lib/timeout.js'
 import type { AppConfig } from '../config/env.schema.js'
 import { processTreeRssBytes } from '../infra/process/process-memory.js'
@@ -328,6 +329,10 @@ const outcomeOf = (codeKey: 'code' | 'statusCode') =>
 const Outcomes = (codeKey: 'code' | 'statusCode') =>
   z.record(z.string(), outcomeOf(codeKey).catch({}))
 
+const UNREADABLE_MESSAGE_LOG_INTERVAL_MS = 60_000
+// Past this many different ways, the new ones share one throttle
+const UNREADABLE_MESSAGE_KINDS = 20
+
 const isChannel = (chat: Chat | Channel): chat is Channel =>
   'isChannel' in chat && chat.isChannel === true
 const isGroupChat = (chat: Chat | Channel): chat is GroupChat =>
@@ -337,6 +342,9 @@ const isGroupChat = (chat: Chat | Channel): chat is GroupChat =>
 
 export class WwebjsAdapter implements WhatsAppClientPort {
   private readonly logger: Logger
+  // Every listing of the chats meets the same odd message again; one throttle for each way a
+  // message can be odd, so that a new one is not hidden by a known one
+  private readonly unreadableMessages = new Map<string, LogThrottle>()
   private readonly listeners = new Set<ClientEventListener>()
   private readonly skippedListeners = new Set<SkippedEventListener>()
   private readonly driftListeners = new Set<DriftListener>()
@@ -505,6 +513,15 @@ export class WwebjsAdapter implements WhatsAppClientPort {
     }
   }
 
+  private unreadableThrottle(fields: string): LogThrottle {
+    const full = this.unreadableMessages.size >= UNREADABLE_MESSAGE_KINDS
+    const kind = full && !this.unreadableMessages.has(fields) ? '' : fields
+    const throttle =
+      this.unreadableMessages.get(kind) ?? new LogThrottle(UNREADABLE_MESSAGE_LOG_INTERVAL_MS)
+    this.unreadableMessages.set(kind, throttle)
+    return throttle
+  }
+
   private mapOptions(): MessageMapOptions {
     return {
       receivedAt: new Date(),
@@ -512,10 +529,14 @@ export class WwebjsAdapter implements WhatsAppClientPort {
         this.logger.warn(
           'A message came with a timestamp that is not a date; dated by its arrival'
         ),
-      onUnreadableMessage: fields =>
+      onUnreadableMessage: fields => {
+        const line = this.unreadableThrottle(fields).next()
+        if (line === undefined) return
+        const more = line.suppressed === 0 ? '' : ` (${line.suppressed} more since the last line)`
         this.logger.warn(
-          `[${this.sessionId}] A message does not fit its schema (${fields}); left out of the chat or broadcast that holds it`
-        ),
+          `[${this.sessionId}] A message does not fit its schema (${fields}); left out of the chat or broadcast that holds it${more}`
+        )
+      },
       onDroppedField: field =>
         this.logger.warn(
           `[${this.sessionId}] A message field came with an unexpected type (${field}); left out of the message`

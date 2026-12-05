@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import {
   existsSync,
   mkdirSync,
@@ -287,6 +288,32 @@ describe('SessionManager create and start', () => {
     expect(built.pipeline.open).toHaveBeenCalledWith(ID, expect.anything(), {
       orderingEnabled: true
     })
+  })
+
+  // The listeners of a browser keep the async context they were made in, and `nestjs-pino` keeps
+  // the request there: every line of the browser would carry the `req` of the first start
+  it('makes the browser outside the context of the request that asked for it', async () => {
+    const request = new AsyncLocalStorage<string>()
+    const seen: (string | undefined)[] = []
+    const built = build(
+      {},
+      {
+        initialize: () => {
+          seen.push(request.getStore())
+          return Promise.resolve()
+        }
+      }
+    )
+    built.sessions.seed({ id: ID })
+    jest.mocked(built.pipeline.open).mockImplementationOnce(() => {
+      seen.push(request.getStore())
+      return Promise.resolve()
+    })
+
+    await request.run('POST /start', () => built.manager.start(ID))
+    await flush()
+
+    expect(seen).toEqual([undefined, undefined])
   })
 
   it('hands the ordering switch of the session settings to the pipeline', async () => {
@@ -3199,6 +3226,25 @@ describe('SessionManager and what a deleted session leaves in Redis', () => {
     await jest.advanceTimersByTimeAsync(600_000)
 
     expect(listener).toHaveBeenCalledTimes(2)
+  })
+
+  // A retry armed while a request is served would log with its `req` for as long as it repeats
+  it('arms a retry outside the context of the request that failed', async () => {
+    const request = new AsyncLocalStorage<string>()
+    const armedIn: (string | undefined)[] = []
+    const built = build()
+    built.sessions.seed({ id: ID, status: 'stopped' })
+    built.redis.del.mockRejectedValueOnce(new Error('redis is frozen'))
+    const arm = global.setTimeout
+    jest.spyOn(global, 'setTimeout').mockImplementation((...args: Parameters<typeof arm>) => {
+      // The deadlines of the Redis calls last as long: only the timer of the retry counts
+      if (args[0].name === 'retry') armedIn.push(request.getStore())
+      return arm(...args)
+    })
+
+    await request.run('DELETE', () => built.manager.remove(ID))
+
+    expect(armedIn).toEqual([undefined])
   })
 
   it('retries when only the Redis keys could not be deleted', async () => {
