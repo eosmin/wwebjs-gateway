@@ -21,6 +21,7 @@ import {
   type NewSession,
   type SessionPatch
 } from '../database/repositories/sessions.repository.js'
+import { outsideRequest } from '../infra/logger/outside-request.js'
 import { MetricsService } from '../infra/metrics/metrics.service.js'
 import { RedisService } from '../infra/redis/redis.service.js'
 import { SESSION_STATUSES, type SessionStatus } from '../types/dto.js'
@@ -582,9 +583,14 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
 
   // ---- Lifecycle -------------------------------------------------------------------------------
 
+  // The browser and its listeners outlive the request that asked for it: it is made outside
+  private launch(id: string, runtime: Runtime, session: Session): Promise<void> {
+    return outsideRequest(() => this.launchBrowser(id, runtime, session))
+  }
+
   // Builds the client and the pipeline, then lets the browser start. The pipeline listens before
   // `initialize`, since an event emitted earlier would not be seen.
-  private async launch(id: string, runtime: Runtime, session: Session): Promise<void> {
+  private async launchBrowser(id: string, runtime: Runtime, session: Session): Promise<void> {
     if (this.shuttingDown) return
     const generation = ++runtime.generation
     try {
@@ -1178,12 +1184,14 @@ export class SessionManager implements OnApplicationBootstrap, BeforeApplication
     this.cancelRetry(key)
     if (this.shuttingDown) return
     const delayMs = backoffCeilingMs(attempt, RETRY_BASE_DELAY_MS, RETRY_MAX_DELAY_MS)
+    const retry = (): void => {
+      this.retryTimers.delete(key)
+      this.run(id, 'Retrying', () => (this.shuttingDown ? Promise.resolve() : task()))
+    }
+    // A request may be what arms it, and the retries go on long after it was answered
     this.retryTimers.set(
       key,
-      setTimeout(() => {
-        this.retryTimers.delete(key)
-        this.run(id, 'Retrying', () => (this.shuttingDown ? Promise.resolve() : task()))
-      }, delayMs)
+      outsideRequest(() => setTimeout(retry, delayMs))
     )
   }
 

@@ -69,3 +69,4 @@ The other options and why each was not chosen.
 | [0037](0037-filter-the-outgoing-traffic-on-the-server.md) | Filter the outgoing traffic of the gateway on the server |
 | [0038](0038-bound-every-query-of-the-gateway.md) | Every query of the gateway has a time limit |
 | [0039](0039-bound-the-held-events-in-bytes.md) | The held events are bounded in bytes |
+| [0040](0040-logged-objects-keep-only-listed-fields.md) | A logged object keeps only its listed fields |

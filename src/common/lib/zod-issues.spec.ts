@@ -55,3 +55,25 @@ describe('leafIssues', () => {
     expect(paths(schema, { kind: 'z' })).toEqual(['kind invalid_union'])
   })
 })
+
+// A key of these records comes from WhatsApp or from the caller, and one can look like the name of
+// a field: a day, a participant, a setting somebody named
+describe('leafIssues and the records whose keys are data', () => {
+  it.each(['config', 'participants', 'settings'])('masks every key under %s', field => {
+    const schema = z.object({
+      data: z.object({ [field]: z.record(z.string(), z.object({ n: z.number() })) })
+    })
+
+    expect(paths(schema, { data: { [field]: { SecretName: {} } } })).toEqual([
+      `data.${field}.*.n invalid_type`
+    ])
+  })
+
+  it('masks the key a union refused under such a record', () => {
+    const schema = z.object({ settings: z.record(z.string(), z.json()) })
+
+    expect(paths(schema, { settings: { SecretName: undefined } })).toEqual([
+      'settings.* invalid_union'
+    ])
+  })
+})

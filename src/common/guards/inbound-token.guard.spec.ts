@@ -1,4 +1,4 @@
-import type { ExecutionContext } from '@nestjs/common'
+import { type ExecutionContext, Logger } from '@nestjs/common'
 
 import type { InboundHookService } from '../../services/inbound-hook.service.js'
 import { ServiceBusyError, UnauthorizedError } from '../errors.js'
@@ -50,6 +50,21 @@ describe('InboundTokenGuard', () => {
       retryAfterSeconds: 12
     })
     expect(request.inboundGrant).toBeUndefined()
+  })
+
+  // Who audits a leaked URL needs the hook of every call it made, the refused ones too: the
+  // request line hides the token and holds no id
+  it('logs which hook is called, before the allowance can refuse it', async () => {
+    const log = jest.spyOn(Logger.prototype, 'log').mockImplementation()
+    const { guard, hooks, context } = setup()
+    hooks.admitSend.mockImplementation(() => {
+      throw new ServiceBusyError('RATE_LIMITED', 12, true)
+    })
+
+    await expect(guard.canActivate(context)).rejects.toBeInstanceOf(ServiceBusyError)
+
+    expect(log.mock.calls).toEqual([['[main] Inbound hook hook-1 was called']])
+    log.mockRestore()
   })
 
   it.each([[null], [{}], [{ token: 42 }]])(

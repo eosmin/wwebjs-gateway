@@ -10,8 +10,25 @@ export interface LeafIssue {
 const FIELD_NAME = /^[A-Za-z_]\w{0,40}$/
 const MASKED = '*'
 
+// The records of our schemas whose keys come from WhatsApp or from the caller: a day, a
+// participant, a setting. One can look like the name of a field, so the key after these is masked.
+// `src/types/record-fields.spec.ts` fails when a schema gains a record that is on no list.
+export const DATA_KEYED_FIELDS: ReadonlySet<string> = new Set([
+  'config',
+  'participants',
+  'settings'
+])
+
 const segment = (key: PropertyKey): PropertyKey =>
   typeof key === 'string' && !FIELD_NAME.test(key) ? MASKED : key
+
+// An index of a list is no key of the data, so a number stays
+const maskDataKeys = (path: readonly PropertyKey[]): PropertyKey[] =>
+  path.map((key, index) => {
+    const parent = path[index - 1]
+    const dataKey = typeof key === 'string' && DATA_KEYED_FIELDS.has(String(parent))
+    return dataKey ? MASKED : key
+  })
 
 // A union is looked into only when every branch got past the value itself and failed inside, as the
 // branches of a union of shapes do. When a branch refused the value at once, the union takes values
@@ -31,7 +48,7 @@ export function leafIssues(error: z.ZodError): LeafIssue[] {
     issues.flatMap(issue => {
       const path = [...under, ...issue.path.map(segment)]
       if (issue.code !== 'invalid_union' || !isUnionOfShapes(issue.errors)) {
-        return [{ path, code: issue.code }]
+        return [{ path: maskDataKeys(path), code: issue.code }]
       }
       return issue.errors.flatMap(branch => leaves(branch, path))
     })
