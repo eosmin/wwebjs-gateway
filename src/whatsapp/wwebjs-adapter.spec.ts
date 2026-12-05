@@ -36,7 +36,6 @@ import {
 // contract against the real library; what WhatsApp Web answers is covered by the manual smoke test.
 
 // Default import: Node cannot see the named exports of this CommonJS package (see the adapter)
-// eslint-disable-next-line import-x/no-named-as-default-member -- see above
 const { Client, NoAuth, LocalAuth, Events, Location, MessageMedia, Poll } = wwebjs
 
 type WaClient = InstanceType<typeof Client>

@@ -148,7 +148,6 @@ import type {
 
 // Named imports fail at runtime: Node reads the exports of this CommonJS package statically, and the
 // `...Constants` spread of its index.js hides LocalAuth and the rest from it
-// eslint-disable-next-line import-x/no-named-as-default-member -- see above
 const { Client, LocalAuth, Location, MessageMedia, Poll, ScheduledEvent } = wwebjs
 
 // ---- Configuration -----------------------------------------------------------------------------
