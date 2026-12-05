@@ -20,7 +20,8 @@ that takes over 3 seconds holds the event too. `qr` and `code` are not held. At 
 ## Consequences
 
 - An outage of Postgres no longer loses events for webhooks, across restarts too (Redis AOF).
-- Redis holds one more copy of message data during an outage, bounded in number, not in bytes.
+- Redis holds one more copy of message data during an outage, bounded in number (and in bytes since
+  [ADR 0039](0039-bound-the-held-events-in-bytes.md)).
 - Still lost: an event published just before the process dies, one that Redis does not take, one over the
   limit, and a credential. Each is in the plan (step 10.10) or counted as `not_queued`.
 - Events published after the database returns can overtake held ones; receivers order by `seq`.
