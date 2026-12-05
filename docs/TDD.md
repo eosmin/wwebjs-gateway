@@ -71,7 +71,7 @@ Versions verified against the npm registry on 2026-10-26.
 | Metrics | `@prometheus-io/client` (`prom-client` is deprecated upstream: "replaced by @prometheus-io/client"; verify its API with Context7) | 0.16.1 |
 | QR rendering | `qrcode` + `@types/qrcode` | 1.5.4 / 1.5.6 |
 | Tests | `jest` + `ts-jest` + `@types/jest` + `jest-environment-node`; `supertest` + `@types/supertest`; `@nestjs/testing`; `socket.io-client` | 30.5.1 / 29.4.12 / 30.0.0 / 30.5.1; 7.2.2 / 7.2.1; 12.0.1; 4.8.4 |
-| Lint | `eslint`, `@eslint/js`, `typescript-eslint`, `eslint-plugin-import-x`, `eslint-import-resolver-typescript` | 10.9.1 / 10.0.1 / 8.69.0 / 4.17.1 (4.16.x does not declare ESLint 10 as a peer) / 4.4.5 |
+| Lint | `eslint`, `@eslint/js`, `typescript-eslint`, `eslint-plugin-import-x`, `eslint-import-resolver-typescript` | 10.9.1 / 10.0.1 / 8.69.0 / 4.18.1 (4.16.x does not declare ESLint 10 as a peer; 4.17.x needs `makeRe`, which `minimatch` 11 removed) / 4.4.5 |
 | Format | `prettier` | 3.9.6 |
 | Git hooks / commits | `husky` 9.1.7, `lint-staged` 17.4.1, `@commitlint/cli` + `@commitlint/config-conventional` 21.2.2 | — |
 | Secret scanning | `gitleaks` (Go binary, NOT an npm package: `brew install gitleaks`; CI downloads pinned release 8.28.0) | 8.28.0 |
@@ -204,7 +204,7 @@ Everything here is proven in `omnichannel-platform` and is reproduced on purpose
   }
 }
 ```
-Pinned `devDependencies` (tooling): `@commitlint/cli` 21.2.2, `@commitlint/config-conventional` 21.2.2, `@eslint/js` 10.0.1, `@nestjs/cli` 12.0.10, `@nestjs/testing` 12.2.0, `@types/jest` 30.0.0, `@types/node` 24.19.2, `@types/supertest` 7.2.1, `eslint` 10.9.1, `eslint-import-resolver-typescript` 4.4.5, `eslint-plugin-import-x` 4.17.1, `husky` 9.1.7, `jest` 30.5.1, `jest-environment-node` 30.5.1, `lint-staged` 17.4.1, `pino-pretty` 13.1.3, `prettier` 3.9.6, `supertest` 7.2.2, `ts-jest` 29.4.12, `tsx` 4.20.5, `typescript` 5.9.3, `typescript-eslint` 8.69.0. Runtime dependency versions are in the §2 table; pin ALL versions exactly (no `^`/`~`). `pnpm-workspace.yaml` holds the build-script allow-list that pnpm 11 requires (`allowBuilds`): `unrs-resolver: true` (needed by the TypeScript import resolver); `prisma`, `@prisma/engines`, `@nestjs/core`, `esbuild`, `@swc/core`, `puppeteer`: `false` (Chromium comes from the system, `PUPPETEER_SKIP_DOWNLOAD=true`). Verify the exact pnpm 11 syntax with Context7 before writing it; keep the list minimal.
+Pinned `devDependencies` (tooling): `@commitlint/cli` 21.2.2, `@commitlint/config-conventional` 21.2.2, `@eslint/js` 10.0.1, `@nestjs/cli` 12.0.10, `@nestjs/testing` 12.2.0, `@types/jest` 30.0.0, `@types/node` 24.19.2, `@types/supertest` 7.2.1, `eslint` 10.9.1, `eslint-import-resolver-typescript` 4.4.5, `eslint-plugin-import-x` 4.18.1, `husky` 9.1.7, `jest` 30.5.1, `jest-environment-node` 30.5.1, `lint-staged` 17.4.1, `pino-pretty` 13.1.3, `prettier` 3.9.6, `supertest` 7.2.2, `ts-jest` 29.4.12, `tsx` 4.20.5, `typescript` 5.9.3, `typescript-eslint` 8.69.0. Runtime dependency versions are in the §2 table; pin ALL versions exactly (no `^`/`~`). `pnpm-workspace.yaml` holds the build-script allow-list that pnpm 11 requires (`allowBuilds`): `unrs-resolver: true` (needed by the TypeScript import resolver); `prisma`, `@prisma/engines`, `@nestjs/core`, `esbuild`, `@swc/core`, `puppeteer`: `false` (Chromium comes from the system, `PUPPETEER_SKIP_DOWNLOAD=true`). Verify the exact pnpm 11 syntax with Context7 before writing it; keep the list minimal.
 
 #### 2.6.3 Config files
 `.nvmrc`: `24.20.0`
