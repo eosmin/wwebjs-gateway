@@ -25,6 +25,9 @@ const CONNECT_MAX_DELAY_MS = 5000
 const CONNECT_TIMEOUT_MS = 5000
 const DISCONNECT_TIMEOUT_MS = 5000
 const SERVER_TIMEOUT_FACTOR = 2
+// Idle time before the first probe of the TCP keepalive; Node cannot set the interval or the count,
+// so after this the kernel's own (on Linux about 11 minutes more) decide when a silent peer is gone
+const KEEPALIVE_INITIAL_DELAY_MS = 10_000
 
 // Retrying cannot fix these: the credentials or the database name are wrong. The list is minimal on
 // purpose: any other kind is retried, which only costs time before the boot fails
@@ -64,6 +67,11 @@ function createPool(config: AppConfig): Pool {
   const pool = new Pool({
     connectionString: config.DATABASE_URL,
     connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
+    // A connection that is lost without a reset (a cable, a firewall that drops its state) looks open
+    // while it is idle, and the first query on it waits for the bound. The probes close it instead,
+    // so the pool never hands it out. They do not help against a frozen server: its kernel answers.
+    keepAlive: true,
+    keepAliveInitialDelayMillis: KEEPALIVE_INITIAL_DELAY_MS,
     // A server that stops answering with its sockets open (frozen, a lost network path) gives no
     // error at all: without a bound every query on an open connection waits for ever
     query_timeout: config.DATABASE_QUERY_TIMEOUT_MS,

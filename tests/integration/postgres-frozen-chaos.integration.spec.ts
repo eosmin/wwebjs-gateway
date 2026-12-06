@@ -333,6 +333,63 @@ describe('Postgres frozen (chaos)', () => {
     expect(sentTimes(body)).toBe(1)
   }, 150_000)
 
+  // Debt (f) of ADR 0038: the claim of the key is cut by the bound while its INSERT is still waiting
+  // on the server, and commits after the client gave up. The request answered 503 and no job was ever
+  // queued, but the key exists: a repeat must not send, and once the claim is taken for lost it
+  // answers UNKNOWN_OUTCOME
+  it('never sends for a keyed request whose claim commits after the bound cut it', async () => {
+    // Loaded here: the configuration is read when the application is first imported
+    const { STALE_PENDING_MS } = await import('../../src/services/idempotent-send.service.js')
+    const body = `late-claim-${randomUUID()}`
+    const key = randomUUID()
+    await wait(CHAT_INTERVAL_MS)
+    const blocker = new Client({ connectionString: postgres.url })
+    await blocker.connect()
+    try {
+      await blocker.query('BEGIN')
+      // Readers are let through, so the lookup before the claim answers and the INSERT is what waits
+      await blocker.query('LOCK TABLE idempotency_keys IN SHARE MODE')
+      const cut = await answered(gateway.send(body, key))
+      expect(cut.statusCode).toBe(503)
+      // Still inside the server's own limit (twice the bound): the statement is waiting for the lock
+      await blocker.query('ROLLBACK')
+    } finally {
+      await blocker.end()
+    }
+
+    const checker = new Client({ connectionString: postgres.url })
+    await checker.connect()
+    try {
+      await eventually(
+        async () => {
+          const found = await checker.query<{ status: string }>(
+            'SELECT status FROM idempotency_keys WHERE key = $1',
+            [key]
+          )
+          return found.rows[0]?.status === 'pending'
+        },
+        { what: 'the claim to commit after the client gave up' }
+      )
+
+      // Inside the window the key is in progress: the repeat sends nothing
+      const repeat = await answered(gateway.send(body, key))
+      expect(repeat.statusCode).toBe(202)
+      expect(sentTimes(body)).toBe(0)
+
+      // Taken for lost: the job never existed, so the answer is an unknown outcome and still no send
+      await checker.query(
+        `UPDATE idempotency_keys SET "createdAt" = now() - ($2 * interval '1 millisecond') WHERE key = $1`,
+        [key, STALE_PENDING_MS + 60_000]
+      )
+      const lost = await answered(gateway.send(body, key))
+      expect(JSON.stringify(lost.json())).toContain('UNKNOWN_OUTCOME')
+      await wait(SETTLE_MS)
+      expect(sentTimes(body)).toBe(0)
+    } finally {
+      await checker.end()
+    }
+  }, 150_000)
+
   it('never sends to a contact who asked to stop during the freeze', async () => {
     const peer = '5215500000002'
     const chatId = `${peer}@c.us`

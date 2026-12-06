@@ -845,6 +845,17 @@ describe('repositories (integration)', () => {
       expect(await deliveries.findById(old.id)).toBeNull()
       expect(await deliveries.findById(fresh.id)).not.toBeNull()
     })
+
+    it('purges in batches smaller than what is expired, and leaves the rest', async () => {
+      const webhookId = await newWebhook(null)
+      const old = await Promise.all([1n, 2n, 3n, 4n, 5n].map(seq => make(webhookId, seq, LONG_AGO)))
+      const fresh = await make(webhookId, 6n, new Date())
+
+      expect(await deliveries.deleteOlderThan(CUTOFF, 2)).toBeGreaterThanOrEqual(5)
+
+      for (const row of old) expect(await deliveries.findById(row.id)).toBeNull()
+      expect(await deliveries.findById(fresh.id)).not.toBeNull()
+    })
   })
 
   describe('inbound hooks', () => {
@@ -868,6 +879,24 @@ describe('repositories (integration)', () => {
       expect((await inboundHooks.findByTokenHash(`t-${runId}`))?.revokedAt).toEqual(first)
       expect(await inboundHooks.revoke(MISSING_UUID, first)).toBeNull()
       expect(await inboundHooks.findByTokenHash('unknown')).toBeNull()
+    })
+
+    it('deletes the hooks revoked before the cutoff in batches, and keeps the others', async () => {
+      const sessionId = await newSession('hook-purge')
+      const hashes = [1, 2, 3, 4, 5].map(n => `purge-${n}-${runId}`)
+      for (const [index, tokenHash] of hashes.entries()) {
+        const created = await inboundHooks.create({ sessionId, name: `h${index}`, tokenHash })
+        if (created === null) throw new Error('the hook was not created')
+        await inboundHooks.revoke(created.id, LONG_AGO)
+      }
+      await inboundHooks.create({ sessionId, name: 'active', tokenHash: `purge-active-${runId}` })
+
+      expect(await inboundHooks.deleteRevokedBefore(CUTOFF, 2)).toBeGreaterThanOrEqual(5)
+
+      for (const tokenHash of hashes) {
+        expect(await inboundHooks.findByTokenHash(tokenHash)).toBeNull()
+      }
+      expect(await inboundHooks.findByTokenHash(`purge-active-${runId}`)).not.toBeNull()
     })
 
     it('answers null instead of failing when the session does not exist', async () => {
@@ -1313,6 +1342,20 @@ describe('repositories (integration)', () => {
       expect(await messages.findById(sessionId, 'held')).not.toBeNull()
       expect(await messages.findById(sessionId, 'fresh')).not.toBeNull()
     })
+
+    it('purges in batches smaller than what is expired, and still keeps a held message', async () => {
+      const sessionId = await newSession('msg-purge-batches')
+      const old = { receivedAt: LONG_AGO }
+      const ids = ['b1', 'b2', 'b3', 'b4', 'b5']
+      for (const id of ids) await messages.upsert(message(sessionId, id, old))
+      await messages.markEmitted(sessionId, ids, LONG_AGO)
+      await messages.upsert(message(sessionId, 'held', old))
+
+      expect(await messages.deleteOlderThan(CUTOFF, 2)).toBeGreaterThanOrEqual(5)
+
+      for (const id of ids) expect(await messages.findById(sessionId, id)).toBeNull()
+      expect(await messages.findById(sessionId, 'held')).not.toBeNull()
+    })
   })
 
   describe('idempotency', () => {
@@ -1436,6 +1479,31 @@ describe('repositories (integration)', () => {
 
       expect(await idempotency.find(sessionId, 'old')).toBeNull()
       expect(await idempotency.find(sessionId, 'fresh')).not.toBeNull()
+    })
+
+    it('purges in batches smaller than what is expired, across sessions', async () => {
+      const first = await newSession('idem-batches-1')
+      const second = await newSession('idem-batches-2')
+      const keys = [
+        [first, 'a'],
+        [first, 'b'],
+        [second, 'a'],
+        [second, 'b'],
+        [second, 'c']
+      ] as const
+      for (const [sessionId, key] of keys) {
+        await idempotency.claim(sessionId, key, 'h')
+        await prisma.idempotencyKey.update({
+          where: { sessionId_key: { sessionId, key } },
+          data: { createdAt: LONG_AGO }
+        })
+      }
+      await idempotency.claim(first, 'fresh', 'h')
+
+      expect(await idempotency.deleteOlderThan(CUTOFF, 2)).toBeGreaterThanOrEqual(5)
+
+      for (const [sessionId, key] of keys) expect(await idempotency.find(sessionId, key)).toBeNull()
+      expect(await idempotency.find(first, 'fresh')).not.toBeNull()
     })
   })
 

@@ -86,6 +86,10 @@ describe('PrismaService', () => {
     expect(poolOptions()).toMatchObject({ query_timeout: 30000 })
   })
 
+  it('keeps the TCP keepalive on, so a connection lost without a reset is found while it is idle', () => {
+    expect(poolOptions()).toMatchObject({ keepAlive: true, keepAliveInitialDelayMillis: 10000 })
+  })
+
   const guardedPool = (): Pool => {
     const [pool] = jest.mocked(PrismaPg).mock.lastCall ?? []
     if (!(pool instanceof Pool)) throw new Error('the adapter was not given a pool')

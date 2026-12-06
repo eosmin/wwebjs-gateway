@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common'
 
 import type { JsonInput, MessageDirection, StoredMessage } from '../models.js'
 import { PrismaService } from '../prisma.service.js'
+import { purgeInBatches } from '../purge-in-batches.js'
 
 export interface NewStoredMessage {
   id: string
@@ -202,13 +203,28 @@ export class MessagesRepository {
 
   // An incoming message that was never published is kept however old it is: it is a held message
   // waiting for the crash recovery of the order buffer, and deleting it would lose it
-  async deleteOlderThan(cutoff: Date): Promise<number> {
-    const { count } = await this.prisma.storedMessage.deleteMany({
-      where: {
-        receivedAt: { lt: cutoff },
-        OR: [{ emittedAt: { not: null } }, { direction: 'out' }]
-      }
-    })
-    return count
+  // In batches (see `purgeInBatches`); the size is a parameter so a test can use a small one
+  deleteOlderThan(cutoff: Date, batchSize?: number): Promise<number> {
+    const expired = {
+      receivedAt: { lt: cutoff },
+      OR: [{ emittedAt: { not: null } }, { direction: 'out' as const }]
+    }
+    return purgeInBatches(
+      take =>
+        this.prisma.storedMessage.findMany({
+          where: expired,
+          select: { sessionId: true, id: true },
+          take
+        }),
+      async keys => {
+        // The condition is checked again: a message is held again only by being stored, but a row
+        // must never be deleted on the word of a read that is older than the delete
+        const { count } = await this.prisma.storedMessage.deleteMany({
+          where: { AND: [expired, { OR: keys }] }
+        })
+        return count
+      },
+      batchSize
+    )
   }
 }

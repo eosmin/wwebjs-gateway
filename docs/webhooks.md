@@ -235,7 +235,7 @@ The gateway deletes on a schedule (`RetentionService`, a BullMQ job scheduler, s
 | Idempotency keys of sends | older than 24 hours | same run |
 | Revoked inbound hooks | revoked longer ago than `DELIVERY_RETENTION_DAYS` (14); one that was never revoked is kept | same run |
 
-Each purge runs even when another fails, and a failed run is tried again (3 attempts, a minute apart, growing).
+Each purge runs even when another fails, and a failed run is tried again (3 attempts, a minute apart, growing). Each purge deletes in batches of 1000 rows, one short statement each, so a large table never needs a statement longer than the query bound (`DATABASE_QUERY_TIMEOUT_MS`); what a run deleted before it failed stays deleted, and the next attempt goes on from there.
 
 **Stale `pending` deliveries.** A delivery is `pending` while a job will still try it. A second job, every 10 minutes, looks at the `pending` rows older than 2 minutes and asks the queue about each one. Age alone never decides: a row whose job is waiting for its next retry is left alone however old it is. A row whose job already finished is settled at once; a row with **no job at all** is settled only once it is older than 30 minutes.
 

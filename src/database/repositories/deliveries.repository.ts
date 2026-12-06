@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common'
 
 import type { DeliveryStatus, JsonInput, WebhookDelivery } from '../models.js'
 import { PrismaService } from '../prisma.service.js'
+import { purgeInBatches } from '../purge-in-batches.js'
 
 export interface NewDelivery {
   // Chosen by the dispatcher, so the job can carry it even when this row could not be stored
@@ -146,10 +147,25 @@ export class DeliveriesRepository {
     })
   }
 
-  async deleteOlderThan(cutoff: Date): Promise<number> {
-    const { count } = await this.prisma.webhookDelivery.deleteMany({
-      where: { createdAt: { lt: cutoff } }
-    })
-    return count
+  // In batches (see `purgeInBatches`); the size is a parameter so a test can use a small one
+  deleteOlderThan(cutoff: Date, batchSize?: number): Promise<number> {
+    const where = { createdAt: { lt: cutoff } }
+    return purgeInBatches(
+      async take => {
+        const rows = await this.prisma.webhookDelivery.findMany({
+          where,
+          select: { id: true },
+          take
+        })
+        return rows.map(row => row.id)
+      },
+      async ids => {
+        const { count } = await this.prisma.webhookDelivery.deleteMany({
+          where: { id: { in: ids }, ...where }
+        })
+        return count
+      },
+      batchSize
+    )
   }
 }
