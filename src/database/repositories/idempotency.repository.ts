@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common'
 
 import type { IdempotencyKey, JsonInput } from '../models.js'
 import { PrismaService } from '../prisma.service.js'
+import { purgeInBatches } from '../purge-in-batches.js'
 
 // Another request may delete the row between the failed insert and the read that follows it (the
 // purge), which is why the claim tries again; a second miss in a row is not plausible
@@ -65,11 +66,24 @@ export class IdempotencyRepository {
     return count
   }
 
-  async deleteOlderThan(cutoff: Date): Promise<number> {
-    const { count } = await this.prisma.idempotencyKey.deleteMany({
-      where: { createdAt: { lt: cutoff } }
-    })
-    return count
+  // In batches (see `purgeInBatches`); the size is a parameter so a test can use a small one
+  deleteOlderThan(cutoff: Date, batchSize?: number): Promise<number> {
+    const where = { createdAt: { lt: cutoff } }
+    return purgeInBatches(
+      take =>
+        this.prisma.idempotencyKey.findMany({
+          where,
+          select: { sessionId: true, key: true },
+          take
+        }),
+      async keys => {
+        const { count } = await this.prisma.idempotencyKey.deleteMany({
+          where: { OR: keys, ...where }
+        })
+        return count
+      },
+      batchSize
+    )
   }
 
   private async finish(
