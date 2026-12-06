@@ -175,6 +175,11 @@ export class DeliveryProcessor implements OnModuleInit, OnModuleDestroy {
         'ALLOW_PRIVATE_WEBHOOK_TARGETS is on: webhooks may point at private and loopback addresses. Development only.'
       )
     }
+    if (this.config.WEBHOOK_MAX_CONCURRENT_PER_WEBHOOK >= this.config.WEBHOOK_WORKER_CONCURRENCY) {
+      this.logger.warn(
+        `WEBHOOK_MAX_CONCURRENT_PER_WEBHOOK (${this.config.WEBHOOK_MAX_CONCURRENT_PER_WEBHOOK}) is not below WEBHOOK_WORKER_CONCURRENCY (${this.config.WEBHOOK_WORKER_CONCURRENCY}): it limits nothing, and one webhook that never answers can take every slot.`
+      )
+    }
     const worker = new Worker(DELIVERY_QUEUE_NAME, (job, token) => this.process(job, token), {
       connection: this.redis.client,
       concurrency: this.config.WEBHOOK_WORKER_CONCURRENCY,

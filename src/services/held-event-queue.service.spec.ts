@@ -66,6 +66,32 @@ const idOf = (call: number): string => {
   return options.jobId
 }
 
+describe('the start of HeldEventQueueService', () => {
+  afterEach(() => jest.restoreAllMocks())
+
+  it('warns when the byte limit cannot hold an ordinary event', () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined)
+    setup('ready', { bytes: 1000 }).onModuleInit()
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(String(warn.mock.calls[0]?.[0])).toContain('WEBHOOK_HELD_EVENTS_MAX_BYTES')
+  })
+
+  it('warns just under 256 KiB and not at it', () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined)
+    setup('ready', { bytes: 262_143 }).onModuleInit()
+    expect(warn).toHaveBeenCalledTimes(1)
+    warn.mockClear()
+    setup('ready', { bytes: 262_144 }).onModuleInit()
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('says nothing for a limit that holds one', () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined)
+    setup('ready', { bytes: 1_000_000 }).onModuleInit()
+    expect(warn).not.toHaveBeenCalled()
+  })
+})
+
 describe('HeldEventQueueService', () => {
   beforeEach(() => {
     stored.clear()
