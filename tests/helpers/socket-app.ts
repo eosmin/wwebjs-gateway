@@ -55,8 +55,12 @@ export class SocketApp {
   private loggedErrors:
     jest.SpyInstance<void, [message: unknown, ...optionalParams: unknown[]]> | undefined
 
-  async boot(env: Record<string, string>): Promise<void> {
-    const { DATABASE_URL, REDIS_URL } = REAL_ENV
+  // `servers` replaces the Postgres and Redis of the shell with the containers of a chaos suite
+  async boot(
+    env: Record<string, string>,
+    servers: { DATABASE_URL?: string; REDIS_URL?: string } = REAL_ENV
+  ): Promise<void> {
+    const { DATABASE_URL, REDIS_URL } = servers
     if (DATABASE_URL === undefined || REDIS_URL === undefined) {
       throw new Error('DATABASE_URL and REDIS_URL are required by the integration suites')
     }

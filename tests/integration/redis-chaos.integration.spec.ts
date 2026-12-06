@@ -18,7 +18,8 @@ import { TEST_ENV, setEnv } from '../helpers/env.js'
 
 // Step 10.2: Redis restarts under the queues. The containers are the suite's own, so stopping Redis
 // cannot touch another suite. Redis runs with AOF on, as in the compose files, and is stopped with
-// SIGTERM (`docker stop`): a SIGKILL may lose the last second of writes by design of `everysec`.
+// SIGTERM (`docker stop`). A SIGKILL may lose the last second of writes by design of `everysec`, so the
+// kill tests fsync what they expect to survive first (WAITAOF) and never assert on the last second.
 describe('Redis restart under the queues (chaos)', () => {
   let redis: ChaosContainer
   let postgres: ChaosContainer
@@ -115,6 +116,24 @@ describe('Redis restart under the queues (chaos)', () => {
         delayed: 0
       })
       expect(processed).toEqual(['during-outage'])
+    })
+
+    it('loses no job that was fsynced when Redis is killed, and runs each once', async () => {
+      const ids = Array.from({ length: 25 }, (_, n) => `killed-${n}`)
+      for (const id of ids) await queue.add('job', {}, { jobId: id })
+      await redis.fsync()
+
+      await redis.kill()
+      await redis.start()
+      worker = startWorker()
+
+      await eventually(() => processed.length >= ids.length, { what: 'every job to run' })
+      expect([...processed].sort()).toEqual([...ids].sort())
+      expect(await queue.getJobCounts('waiting', 'active', 'delayed')).toEqual({
+        waiting: 0,
+        active: 0,
+        delayed: 0
+      })
     })
 
     it('keeps a running worker working through the restart', async () => {
@@ -405,6 +424,24 @@ describe('Redis restart under the queues (chaos)', () => {
         first.json<{ message: { id: string } }>().message.id
       )
       expect(sentTimes('replayed')).toBe(1)
+    }, 60_000)
+
+    it('answers a repeated key with the first result after Redis was killed', async () => {
+      const key = `killed-${randomUUID()}`
+      const first = await running().send('killed-replay', key)
+      expect(first.statusCode).toBe(201)
+      await redis.fsync()
+
+      await redis.kill()
+      await redis.start()
+      await eventually(async () => (await statusOf('/ready')) === 200)
+      const second = await running().send('killed-replay', key)
+
+      expect(second.statusCode).toBe(201)
+      expect(second.json<{ message: { id: string } }>().message.id).toBe(
+        first.json<{ message: { id: string } }>().message.id
+      )
+      expect(sentTimes('killed-replay')).toBe(1)
     }, 60_000)
 
     // Last: it deletes the session the tests above send through, which by now has a send queue
