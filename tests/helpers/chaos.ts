@@ -66,20 +66,37 @@ export async function eventually(
   }
 }
 
-// Runs the rest of a boot, and closes what was already started when it fails: a gateway left open
-// keeps its workers reconnecting to containers that are gone, and Jest never exits
+// Runs the rest of a boot, and closes what was already started when it fails or, with a deadline,
+// when it does not finish in time: a gateway left open keeps its workers reconnecting to containers
+// that are gone, and Jest never exits
 export async function closingOnFailure<T>(
   close: () => Promise<unknown>,
-  work: () => Promise<T>
+  work: () => Promise<T>,
+  deadlineMs?: number
 ): Promise<T> {
+  let timer: NodeJS.Timeout | undefined
   try {
-    return await work()
+    if (deadlineMs === undefined) return await work()
+    const running = work()
+    // Closing the gateway ends the work with an error nobody awaits any more
+    running.catch(() => undefined)
+    return await Promise.race([
+      running,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`the boot did not finish within ${deadlineMs} ms`)),
+          deadlineMs
+        )
+      })
+    ])
   } catch (error: unknown) {
     // The failure of the work is the one thrown; a close that fails too explains a run that hangs
     await close().catch((failure: unknown) => {
       process.stderr.write(`Closing after a failed boot failed too: ${String(failure)}\n`)
     })
     throw error
+  } finally {
+    clearTimeout(timer)
   }
 }
 

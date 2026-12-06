@@ -24,6 +24,7 @@ import {
 import { HeldOptOutJournal } from './held-opt-out.journal.js'
 import {
   msUntilQuietEnds,
+  OPT_OUT_TEXT_MAX_LENGTH,
   normalizeContent,
   normalizeKeyword,
   scaleBudget,
@@ -56,9 +57,6 @@ const OptOutEnvelope = z.looseObject({
 
 // Incoming messages held for one session while the policy cannot see them; one more is refused
 const HELD_OPT_OUT_LIMIT = 10_000
-// No keyword is longer than this once normalized (SendPolicySettings allows 64 characters, and
-// lowercasing can at most double them)
-const HELD_TEXT_MAX_LENGTH = 128
 // A full room refuses every further message of an outage; it is logged once per this long
 const HELD_FULL_LOG_MS = 10_000
 // What a job paid to the budgets covers its retries for this long: the shortest windows have
@@ -412,7 +410,7 @@ export class SendPolicyService {
     text: string
   ): Promise<HeldRelease | undefined> {
     const normalized = normalizeKeyword(text)
-    if (normalized === '' || normalized.length > HELD_TEXT_MAX_LENGTH) return undefined
+    if (normalized === '' || normalized.length > OPT_OUT_TEXT_MAX_LENGTH) return undefined
     if (chatId.length > MAX_CHAT_ID_LENGTH) return undefined
     const known = this.settings.get(sessionId)
     // Older than they are kept, or changed since (`readAt` 0): the keywords may be others by now

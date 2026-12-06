@@ -557,6 +557,28 @@ describe('DeliveryProcessor', () => {
 
   describe('the limit per webhook', () => {
     const limited = { WEBHOOK_MAX_CONCURRENT_PER_WEBHOOK: '1' }
+
+    it.each([
+      ['10', '10'],
+      ['12', '10']
+    ])(
+      'warns at the start when the limit (%s) is not below the worker slots (%s)',
+      (cap, slots) => {
+        const { processor } = setup({
+          env: { WEBHOOK_MAX_CONCURRENT_PER_WEBHOOK: cap, WEBHOOK_WORKER_CONCURRENCY: slots }
+        })
+        processor.onModuleInit()
+        expect(logged.some(line => line.includes('WEBHOOK_MAX_CONCURRENT_PER_WEBHOOK'))).toBe(true)
+      }
+    )
+
+    it('says nothing at the start when the limit is below the worker slots', () => {
+      const { processor } = setup({
+        env: { WEBHOOK_MAX_CONCURRENT_PER_WEBHOOK: '9', WEBHOOK_WORKER_CONCURRENCY: '10' }
+      })
+      processor.onModuleInit()
+      expect(logged.some(line => line.includes('WEBHOOK_MAX_CONCURRENT_PER_WEBHOOK'))).toBe(false)
+    })
     // The first request is held at the server until `open()`; resolves once it has arrived
     const hold = (): { open: () => void; arrival: Promise<void> } => {
       let open: () => void = () => undefined

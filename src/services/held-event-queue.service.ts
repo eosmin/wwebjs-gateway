@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
-import { Inject, Injectable, Logger, type OnModuleDestroy } from '@nestjs/common'
+import { Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common'
 import { type JobType, Queue } from 'bullmq'
 
 import { LogThrottle } from '../common/lib/log-throttle.js'
@@ -35,8 +35,11 @@ export type HoldOutcome = 'held' | 'full'
 
 // The whole event, before any webhook shaped it: it goes to Redis as the delivery jobs do, and the
 // dispatcher shapes it for each webhook once it can read them
+// An event the gateway publishes can take this much (the replay of the sockets keeps up to it)
+const MIN_USEFUL_BYTES = 256 * 1024
+
 @Injectable()
-export class HeldEventQueueService implements OnModuleDestroy {
+export class HeldEventQueueService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(HeldEventQueueService.name)
   // Opened by the first use, so building the module touches no Redis
   private queue: Queue<DeliveryEnvelope> | undefined
@@ -54,6 +57,16 @@ export class HeldEventQueueService implements OnModuleDestroy {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(RedisService) private readonly redis: RedisService
   ) {}
+
+  // A limit that cannot hold an ordinary event loses every event of an outage, and nothing else
+  // would say so before the outage
+  onModuleInit(): void {
+    if (this.config.WEBHOOK_HELD_EVENTS_MAX_BYTES < MIN_USEFUL_BYTES) {
+      this.logger.warn(
+        `WEBHOOK_HELD_EVENTS_MAX_BYTES (${this.config.WEBHOOK_HELD_EVENTS_MAX_BYTES}) is below ${MIN_USEFUL_BYTES} bytes, the size of a large event: events that do not fit are lost while the webhooks cannot be read.`
+      )
+    }
+  }
 
   // `full` when WEBHOOK_HELD_EVENTS_MAX events already wait, or this one does not fit in
   // WEBHOOK_HELD_EVENTS_MAX_BYTES: Redis also holds the sends and the deliveries, and an outage with

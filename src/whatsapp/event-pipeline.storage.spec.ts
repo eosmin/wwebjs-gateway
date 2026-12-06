@@ -110,6 +110,34 @@ describe('toNewStoredMessage policy text', () => {
     )
   })
 
+  it('keeps the text as the policy compares it, so padding and case do not hide a keyword', () => {
+    const padded = `  STOP${' '.repeat(100)}now\n`
+    expect(toNewStoredMessage('s', dto({ body: padded }), false, true).policyText).toBe('stop now')
+    const longKeyword = 'x'.repeat(64)
+    expect(
+      toNewStoredMessage('s', dto({ body: `${longKeyword}${' '.repeat(80)}` }), false, true)
+        .policyText
+    ).toBe(longKeyword)
+  })
+
+  it('keeps up to 128 normalized characters, and nothing past them or past 1024 raw ones', () => {
+    const text = (body: string) => toNewStoredMessage('s', dto({ body }), false, true).policyText
+    expect(text('x'.repeat(128))).toBe('x'.repeat(128))
+    expect(text('x'.repeat(129))).toBeUndefined()
+    expect(text(`stop${' '.repeat(1020)}`)).toBe('stop')
+    expect(text(`stop${' '.repeat(1021)}`)).toBeUndefined()
+    expect(text(' \n\t ')).toBeUndefined()
+  })
+
+  it('keeps no text and the whole body when bodies are stored, padded or not', () => {
+    const stored = toNewStoredMessage('s', dto({ body: '  STOP  ' }), true, true)
+    expect(stored).not.toHaveProperty('policyText')
+    expect(stored.body).toBe('  STOP  ')
+    expect(
+      toNewStoredMessage('s', dto({ body: '  STOP  ', fromMe: true }), false, true)
+    ).not.toHaveProperty('policyText')
+  })
+
   it('keeps nothing when no send policy will clear it', () => {
     expect(toNewStoredMessage('s', dto({ body: 'stop' }), false, false)).not.toHaveProperty(
       'policyText'
@@ -118,7 +146,7 @@ describe('toNewStoredMessage policy text', () => {
 
   it('keeps nothing for an empty, long or own message', () => {
     expect(toNewStoredMessage('s', dto({ body: '' }), false, true)).not.toHaveProperty('policyText')
-    expect(toNewStoredMessage('s', dto({ body: 'x'.repeat(65) }), false, true)).not.toHaveProperty(
+    expect(toNewStoredMessage('s', dto({ body: 'x'.repeat(129) }), false, true)).not.toHaveProperty(
       'policyText'
     )
     expect(

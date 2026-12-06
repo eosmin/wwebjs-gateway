@@ -59,6 +59,10 @@ export function gatewayEnv(
   }
 }
 
+// A step of the boot that is never answered ends here, with the gateway closed, instead of at the
+// limit of the hook of the spec (which leaves it open: Jest does not exit and the CI job runs to its limit)
+const BOOT_DEADLINE_MS = 90_000
+
 // The whole application against the given Postgres and Redis (the ones of a chaos container), with the
 // fake client in place of Chromium and one session already `ready`. A spec file boots one gateway.
 export async function bootGateway(
@@ -117,7 +121,8 @@ export async function bootGateway(
           })
         ).statusCode
       ).toBe(200)
-    }
+    },
+    BOOT_DEADLINE_MS
   )
 
   return {
