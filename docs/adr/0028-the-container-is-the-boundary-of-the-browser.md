@@ -17,8 +17,9 @@ it only when its parent is process 1 and the gateway is not process 1.
 
 - Debian, with the Chromium of Debian (`PUPPETEER_SKIP_DOWNLOAD=true`, `PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium`),
   `fonts-liberation` and `ffmpeg`. Chromium is not pinned to a version: a build that installs it takes the one of the
-  Debian archive. A cached layer keeps the old one, so CI passes the week as `APT_CACHE_BUST` and rebuilds it weekly;
-  whoever builds elsewhere has to do the same (`docs/deploy-vps.md`).
+  Debian archive. A cached layer keeps the old one, so CI passes a key as `APT_CACHE_BUST`: first the ISO week, since the
+  apt cache key PR the day and a digest of what the Debian archive lists (`scripts/apt-cache-key.sh`), so a fix
+  reaches the build when Debian publishes it; whoever builds elsewhere passes the week (`docs/deploy-vps.md`).
 - The gateway runs as the non-root user `node`. The image has no setuid or setgid program, no Chromium sandbox
   package, and no npm, corepack or yarn.
 - `tini` is process 1. It collects what the browsers leave behind and passes `SIGTERM` to its child only: the

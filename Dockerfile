@@ -8,8 +8,9 @@ FROM node:24.20.0-bookworm-slim@sha256:ba849c60be29959425b8734d57b8b4b7d56f98edd
 # that downloads them and in the one that loads them. procps provides `ps`, which the memory guard of
 # the watchdog and the check for a browser left behind use (the slim image has none).
 # APT_CACHE_BUST: CI caches the layers (type=gha), and the text of the RUN below never changes, so
-# its layer would stay cached and never receive a Debian fix. CI passes the ISO year-week, so this
-# layer, and every layer built on it (the browser's too), is rebuilt once a week.
+# its layer would stay cached and never receive a Debian fix. CI passes the day and a digest of what
+# the Debian archive lists (scripts/apt-cache-key.sh), so this layer, and every layer built on it (the
+# browser's too), is rebuilt when the archive changes. Whoever builds elsewhere passes the ISO week.
 ARG APT_CACHE_BUST=dev
 RUN apt-get update \
   && apt-get upgrade -y \
