@@ -124,6 +124,15 @@ export class ChaosContainer {
     await this.waitReady()
   }
 
+  // Returns once what Redis acknowledged so far is fsynced to its AOF (WAITAOF), which `everysec` does
+  // only once a second: a kill after this loses none of it, and a kill before it may lose the last second
+  async fsync(): Promise<void> {
+    const [local] = (await docker('exec', this.name, 'redis-cli', 'WAITAOF', '1', '0', '5000'))
+      .split('\n')
+      .map(Number)
+    if (local !== 1) throw new Error(`${this.name} did not fsync its AOF`)
+  }
+
   // The process is frozen with its sockets open: it answers nothing, and a command already written to
   // it is neither refused nor lost. This is a command in flight, which a stop cannot make deterministic.
   async pause(): Promise<void> {
