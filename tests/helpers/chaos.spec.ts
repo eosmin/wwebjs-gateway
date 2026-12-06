@@ -32,4 +32,39 @@ describe('closingOnFailure', () => {
     expect(written).toHaveBeenCalledWith(expect.stringContaining('close failed'))
     written.mockRestore()
   })
+
+  it('closes and throws when the work never answers within the deadline', async () => {
+    const close = jest.fn(() => Promise.resolve())
+    const hung = (): Promise<string> => new Promise<string>(() => undefined)
+
+    await expect(closingOnFailure(close, hung, 20)).rejects.toThrow(/did not finish within 20 ms/)
+
+    expect(close).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not close for work that ends within the deadline, and leaves no timer behind', async () => {
+    const close = jest.fn(() => Promise.resolve())
+    const cleared = jest.spyOn(globalThis, 'clearTimeout')
+
+    await expect(closingOnFailure(close, () => Promise.resolve('booted'), 60_000)).resolves.toBe(
+      'booted'
+    )
+
+    expect(close).not.toHaveBeenCalled()
+    expect(cleared).toHaveBeenCalledTimes(1)
+    cleared.mockRestore()
+  })
+
+  it('closes and throws the failure of work that rejects before the deadline, and clears the timer', async () => {
+    const close = jest.fn(() => Promise.resolve())
+    const cleared = jest.spyOn(globalThis, 'clearTimeout')
+
+    await expect(
+      closingOnFailure(close, () => Promise.reject(new Error('no ready')), 60_000)
+    ).rejects.toThrow('no ready')
+
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(cleared).toHaveBeenCalledTimes(1)
+    cleared.mockRestore()
+  })
 })

@@ -2222,7 +2222,7 @@ describe('SessionEventPipeline send policy', () => {
     const env = environment()
     open(env, { storeBodies: false })
 
-    env.client.emit(message(incoming('long', 1, { body: 'x'.repeat(65) })))
+    env.client.emit(message(incoming('long', 1, { body: 'x'.repeat(129) })))
     await advance(0)
     expect(env.messages.rows.get('long')?.policyText).toBeNull()
 

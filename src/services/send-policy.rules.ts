@@ -17,6 +17,11 @@ export function normalizeContent(body: string): string {
 }
 
 // Whole-message comparison for opt-out keywords: case and spacing only, so "STOP " matches "stop"
+// The longest text, once normalized, that can be an opt-out keyword: SendPolicySettings allows 64
+// characters and lowercasing can at most double them. Both the hold of an incoming message and the
+// text its row keeps for the policy are cut here, so the two never disagree
+export const OPT_OUT_TEXT_MAX_LENGTH = 128
+
 export function normalizeKeyword(text: string): string {
   return text.toLowerCase().replace(/\s+/g, ' ').trim()
 }
