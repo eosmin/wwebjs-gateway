@@ -3,6 +3,7 @@ import { Inject, Injectable } from '@nestjs/common'
 import { isForeignKeyViolation } from '../db-errors.js'
 import type { InboundHook } from '../models.js'
 import { PrismaService } from '../prisma.service.js'
+import { purgeInBatches } from '../purge-in-batches.js'
 
 export interface NewInboundHook {
   sessionId: string
@@ -46,11 +47,22 @@ export class InboundHooksRepository {
   }
 
   // The hooks revoked before `cutoff`; one that was never revoked has no date and is never matched
-  async deleteRevokedBefore(cutoff: Date): Promise<number> {
-    const { count } = await this.prisma.inboundHook.deleteMany({
-      where: { revokedAt: { lt: cutoff } }
-    })
-    return count
+  // In batches (see `purgeInBatches`); the size is a parameter so a test can use a small one
+  deleteRevokedBefore(cutoff: Date, batchSize?: number): Promise<number> {
+    const where = { revokedAt: { lt: cutoff } }
+    return purgeInBatches(
+      async take => {
+        const rows = await this.prisma.inboundHook.findMany({ where, select: { id: true }, take })
+        return rows.map(row => row.id)
+      },
+      async ids => {
+        const { count } = await this.prisma.inboundHook.deleteMany({
+          where: { id: { in: ids }, ...where }
+        })
+        return count
+      },
+      batchSize
+    )
   }
 
   // Revoking twice keeps the first date, also when two requests race; null when the hook does not

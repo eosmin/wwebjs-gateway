@@ -36,8 +36,9 @@ container, a lost network path) keeps its sockets open and says nothing. Tried w
   does not: the `ROLLBACK` waits behind the stuck statement, is dropped unsent, and Prisma releases the connection as
   clean, so the next statements ran inside the dead transaction and never committed. The gateway therefore owns the
   `pg.Pool` and closes any connection that is released inside a transaction.
-- A query that is legitimately longer than the limit fails. None is known; the purges of the retention job are the
-  largest. One the server cancels at twice the limit is rolled back.
+- A query that is legitimately longer than the limit fails. None is known. The purges of the retention job were the
+  largest, and they now delete in batches of 1000 rows (`purgeInBatches`), so none is one long statement; a failed run
+  keeps what its earlier batches deleted.
 - A connection pooler between the gateway and Postgres must accept `statement_timeout` as a startup parameter
   (PgBouncer needs it in `ignore_startup_parameters`, which also drops the server's limit). No stack of the repository
   has one.
@@ -45,6 +46,11 @@ container, a lost network path) keeps its sockets open and says nothing. Tried w
   until the claim is taken for lost, and then `UNKNOWN_OUTCOME`. Nothing is sent twice.
 - An upgrade of `pg` that renames a message, or changes what a release does, is caught by `postgres-frozen-chaos`, not by
   the compiler.
+
+- The pool sets the TCP keepalive (first probe after 10 s idle). A connection lost without a reset (a cable, a firewall
+  that dropped its state) is closed by the kernel while it is idle, instead of being found by the first query on it
+  after the bound. Node cannot set the interval or the count of probes, so on Linux the detection takes about 11
+  minutes more; it does not help against a frozen server, whose kernel still answers.
 
 ## Alternatives considered
 
