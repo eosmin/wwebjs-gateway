@@ -1,8 +1,9 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 
 import { Logger } from '@nestjs/common'
 import wwebjs, { type Message } from 'whatsapp-web.js'
@@ -36,7 +37,6 @@ import {
 // contract against the real library; what WhatsApp Web answers is covered by the manual smoke test.
 
 // Default import: Node cannot see the named exports of this CommonJS package (see the adapter)
-// eslint-disable-next-line import-x/no-named-as-default-member -- see above
 const { Client, NoAuth, LocalAuth, Events, Location, MessageMedia, Poll } = wwebjs
 
 type WaClient = InstanceType<typeof Client>
@@ -2385,4 +2385,81 @@ describe('boundaries', () => {
 
     expect(client.authStrategy).toMatchObject({ clientId: 'support-line' })
   })
+})
+
+// Some packages of the image have advisories that no installable version closes (extract-zip, the
+// zod 3 of chromium-bidi), and one has a history of them (basic-ftp). The accepted risk rests on the
+// gateway never reaching them: they belong to a browser download, a WebDriver BiDi session and an
+// `ftp:` proxy script. A plain Node process starts a client with the options of the gateway (Jest
+// keeps its own module registry) and stops at the missing browser. Puppeteer loads its BiDi code only
+// after that point, so the protocol and the browser it is asked for are checked on the launch itself
+describe('the vulnerable corners of the browser library', () => {
+  const LAUNCH = `
+    const { dirname } = require('node:path')
+    const { Client, NoAuth } = require('whatsapp-web.js')
+    const library = dirname(require.resolve('whatsapp-web.js'))
+    const puppeteer = require(require.resolve('puppeteer', { paths: [library] }))
+    const launch = puppeteer.launch.bind(puppeteer)
+    let asked
+    puppeteer.launch = options => {
+      asked = {
+        protocol: options.protocol ?? null,
+        browser: options.browser ?? (puppeteer.default ?? puppeteer).defaultBrowser
+      }
+      return launch(options)
+    }
+    const options = JSON.parse(process.argv[1])
+    const client = new Client({
+      ...options,
+      authStrategy: new NoAuth(),
+      puppeteer: { ...options.puppeteer, executablePath: '/nonexistent/chromium' }
+    })
+    client.initialize().then(
+      () => process.exit(2),
+      async error => {
+        await new Promise(done => setImmediate(done))
+        const modules = Object.keys(require.cache)
+        const report = JSON.stringify({ error: error.message, asked, modules })
+        // Exit only once the pipe has taken it all: an early exit cuts a long report
+        process.stdout.write(report, () => process.exit(0))
+      }
+    )
+  `
+
+  interface LaunchReport {
+    error: string
+    asked: { protocol: string | null; browser: string }
+    modules: string[]
+  }
+
+  it.each<[string, Record<string, string>]>([
+    ['the default configuration', {}],
+    ['a proxy', { PROXY_URL: 'http://user:p%40ss@proxy.example:8080' }]
+  ])(
+    'are out of reach of a client started with %s',
+    async (_name, environment) => {
+      // The auth strategy is an object of the library; the child brings its own
+      const options = JSON.stringify({
+        ...buildClientOptions(config(environment), 'support-line', {}),
+        authStrategy: undefined
+      })
+      const { stdout } = await promisify(execFile)(process.execPath, ['-e', LAUNCH, options], {
+        maxBuffer: 16 * 1024 * 1024,
+        // Below the limit of the test: a start that hangs must not leave the process behind
+        timeout: 45_000
+      })
+      const { error, asked, modules } = JSON.parse(stdout) as LaunchReport
+      const loaded = (name: string) => modules.some(file => file.includes(`/node_modules/${name}/`))
+
+      // The control: the launch was reached, and a loaded package is seen
+      expect(error).toContain('/nonexistent/chromium')
+      expect(loaded('@puppeteer/browsers')).toBe(true)
+      // Chrome over the default protocol, CDP: Firefox or `webDriverBiDi` would bring in BiDi
+      expect(asked).toEqual({ protocol: null, browser: 'chrome' })
+      // No zod at all: the only copy this process could reach is the zod 3 of chromium-bidi
+      const unwanted = ['extract-zip', 'chromium-bidi', 'zod', 'basic-ftp', 'get-uri']
+      expect(unwanted.filter(loaded)).toEqual([])
+    },
+    60_000
+  )
 })

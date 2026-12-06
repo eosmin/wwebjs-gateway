@@ -30,9 +30,12 @@ patchedDependencies:
 # effect 3.20.0 is pinned exactly by @prisma/config 7.10.1 (CVE-2026-121707, ReDoS in Schema.TemplateLiteral,
 # fixed in 3.22.1). Prisma stays on 7.10.1 (TDD), so the patch release of the same 3.x line is forced;
 # remove the entry once @prisma/config asks for effect 3.22.1 or later itself.
-# minimatch gets no override: 11 drops the default export that readdir-glob (archiver) needs and the
-# `makeRe` export that eslint-plugin-import-x needs. glob 14 brings its own minimatch 11 privately.
+# minimatch is forced only from 7.0.0 up, the versions its advisories name (CVE-2026-118764,
+# CVE-2026-140006; development tools only): eslint, @eslint/config-array, typescript-estree, @nestjs/cli,
+# eslint-plugin-import-x and test-exclude call `Minimatch` or `minimatch`, which 11 keeps. Never widen
+# the range downwards: readdir-glob (archiver) needs the default export of 5.x.
 overrides:
-  'basic-ftp@<6.2.1': 6.2.1
-  'glob@<14.0.2': 14.0.2
+  'basic-ftp@<6.2.6': 6.2.6
+  'glob@<14.0.7': 14.0.7
+  'minimatch@>=7.0.0 <11.0.8': 11.0.10
   'effect@<3.22.1': 3.22.1
